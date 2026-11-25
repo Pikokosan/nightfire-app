@@ -1,7 +1,11 @@
 # Nightfire controller
 
+> Moved from the firmware repo (Nightfire-combined) on 2026-11-25. Paths
+> such as `main/` and `scripts/`, and any doc not in this repo's `docs/`, are in
+> that repo, a sibling folder: `../Nightfire-combined/Nightfire-combined`.
+
 The Android master port is now version 0.4.0. See
-[`docs/android_master_port.md`](../../docs/android_master_port.md) for live
+[`docs/android_master_port.md`](docs/android_master_port.md) for live
 ARM/DISARM/FIRE, script upload/timed/step execution, diagnostics, calibration,
 module/bridge file updates, the opt-in `usb-master-0.4.0` firmware, and validation
 limits. The milestone notes below describe the earlier monitor-only versions.
@@ -168,7 +172,7 @@ flutter build apk --debug --target-platform android-arm64
 With this checkout's local tools, the equivalent from the repository root is:
 
 ```powershell
-./scripts/android/build_android_app.ps1 -JdkPath 'C:/Program Files/Java/jdk-23' -Check
+./tool/build_android_app.ps1 -JdkPath 'C:/Program Files/Java/jdk-23' -Check
 ```
 
 The debug APK is `build/app/outputs/flutter-apk/app-debug.apk`. It is a development
