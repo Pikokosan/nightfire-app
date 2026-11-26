@@ -10,6 +10,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# Run Flutter with its stderr passed through as plain text. Windows PowerShell
+# 5.1 turns a native command's stderr into error records, and under "Stop" the
+# first one (Gradle's JDK native-access warning, for example) aborts the build.
+# Failures are detected from the exit code instead.
+function Invoke-Flutter {
+    $ErrorActionPreference = 'Continue'
+    & $Flutter @args 2>&1 | ForEach-Object { "$_" }
+}
+
 $AppRoot = Split-Path -Parent $PSScriptRoot
 $Flutter = Join-Path $ToolsRoot "flutter/bin/flutter.bat"
 $Sdk = Join-Path $ToolsRoot "android-sdk"
@@ -34,15 +44,15 @@ $PreviousWindowsTarget = $env:FLUTTER_WINDOWS
 $env:FLUTTER_WINDOWS = 'false'
 Push-Location $AppRoot
 try {
-    & $Flutter --suppress-analytics pub get --offline
+    Invoke-Flutter --suppress-analytics pub get --offline
     if ($LASTEXITCODE -ne 0) { throw 'Offline dependency resolution failed. Populate $ToolsRoot/pub-cache first.' }
     if ($Check) {
-        & $Flutter --suppress-analytics analyze --no-pub
+        Invoke-Flutter --suppress-analytics analyze --no-pub
         if ($LASTEXITCODE -ne 0) { throw "Flutter analysis failed." }
-        & $Flutter --suppress-analytics test --no-pub
+        Invoke-Flutter --suppress-analytics test --no-pub
         if ($LASTEXITCODE -ne 0) { throw "Flutter tests failed." }
     }
-    & $Flutter --suppress-analytics build apk --debug --no-pub --target-platform $TargetPlatform
+    Invoke-Flutter --suppress-analytics build apk --debug --no-pub --target-platform $TargetPlatform
     if ($LASTEXITCODE -ne 0) { throw "Android APK build failed." }
 }
 finally {

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../controller/radio_session.dart';
+import 'auto_open_setting.dart';
 import 'fire_pulse_setting.dart';
 import 'led_brightness_setting.dart';
 
@@ -33,6 +34,7 @@ class SettingsPanel extends StatelessWidget {
         const SizedBox(height: 24),
         Text('Command module', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 4),
+        AutoOpenSetting(),
         LedBrightnessSetting(session: session),
       ],
     );

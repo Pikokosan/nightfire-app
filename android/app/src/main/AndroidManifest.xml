@@ -27,6 +27,22 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Opens the app when the radio is plugged in. Settings turns this
+             alias on and off ("Open when the radio is plugged in"). Android
+             asks the user the first time and can remember the choice; opening
+             this way also grants USB permission for that radio. -->
+        <activity-alias
+            android:name=".UsbAttachLauncher"
+            android:targetActivity=".MainActivity"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/nightfire_usb_device" />
+        </activity-alias>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

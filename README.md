@@ -11,9 +11,9 @@ module/bridge file updates, the opt-in `usb-master-0.4.0` firmware, and validati
 limits. The milestone notes below describe the earlier monitor-only versions.
 
 Flutter application with shared Dart UI, bridge codec and session logic. Native
-runner projects are included for Android, iOS, Windows and macOS. Only the Android
-USB CDC adapter is implemented; other platforms currently display an explanatory
-screen. An iOS runner does not establish iPhone USB accessory compatibility.
+runner projects are included for Android, iOS, Windows and macOS. The Android USB
+host adapter and the Windows COM-port adapter are implemented; other platforms
+currently display an explanatory screen. An iOS runner does not establish iPhone USB accessory compatibility.
 
 ## Current milestone: command interface v0.3
 
@@ -174,6 +174,27 @@ With this checkout's local tools, the equivalent from the repository root is:
 ```powershell
 ./tool/build_android_app.ps1 -JdkPath 'C:/Program Files/Java/jdk-23' -Check
 ```
+
+### Windows
+
+The Windows runner serves the same `com.nightfire/usb` channels as the Android
+activity, from `windows/runner/usb_serial_channel.cpp`. It lists COM ports whose
+hardware ID is the radio's `VID_239A&PID_00B3` and opens them at 115200 8N1 with
+DTR and RTS asserted. Only one program can hold the COM port, so close serial
+terminals, the emulator relay and the emulator's USB passthrough first. A minimised
+window stays connected; Android still releases the radio when it is paused.
+
+Building needs Visual Studio 2022 or its Build Tools with the **Desktop development
+with C++** workload, and Windows Developer Mode for plugin symlinks:
+
+```powershell
+./tool/build_windows_app.ps1 -Check
+```
+
+The app is `build/windows/x64/runner/Debug/nightfire_controller.exe` (`-Release`
+for an optimised build).
+
+### Android
 
 The debug APK is `build/app/outputs/flutter-apk/app-debug.apk`. It is a development
 build for ARM64 Android devices, not a signed production release. Runner code for

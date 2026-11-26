@@ -53,7 +53,11 @@ void main() {
       final picker = Completer<ScriptSource?>();
       await tester.pumpWidget(
         MaterialApp(
-          home: RadioPage(transport: radio, pickScript: () => picker.future),
+          home: RadioPage(
+            transport: radio,
+            pickScript: () => picker.future,
+            releaseRadioWhenPaused: true,
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -87,6 +91,33 @@ void main() {
     },
   );
 
+  testWidgets('a paused desktop window keeps the radio connected', (
+    tester,
+  ) async {
+    moveTo(tester, AppLifecycleState.resumed);
+    final radio = PickerRadio();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RadioPage(transport: radio, releaseRadioWhenPaused: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Radio'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(radio.connects, 1);
+    final baseline = radio.disconnects;
+    moveTo(tester, AppLifecycleState.paused);
+    await tester.pump();
+    expect(radio.disconnects, baseline);
+    moveTo(tester, AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   for (final resultBeforeResume in [true, false]) {
     for (final outcome in ['selected', 'cancelled', 'error']) {
       testWidgets(
@@ -100,6 +131,7 @@ void main() {
               home: RadioPage(
                 transport: radio,
                 pickScript: () => picker.future,
+                releaseRadioWhenPaused: true,
               ),
             ),
           );

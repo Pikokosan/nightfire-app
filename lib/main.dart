@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
 import 'controller/radio_session.dart';
-import 'transport/android_usb_transport.dart';
+import 'transport/native_usb_transport.dart';
 import 'transport/radio_transport.dart';
 import 'widgets/field_modules_panel.dart';
 import 'widgets/command_interface_panel.dart';
@@ -54,9 +54,18 @@ class NightfireApp extends StatelessWidget {
 }
 
 class RadioPage extends StatefulWidget {
-  const RadioPage({super.key, this.transport, this.pickScript});
+  const RadioPage({
+    super.key,
+    this.transport,
+    this.pickScript,
+    this.releaseRadioWhenPaused,
+  });
   final RadioTransport? transport;
   final Future<ScriptSource?> Function()? pickScript;
+
+  /// Disconnect when the app is paused. Defaults to Android, which may stop a
+  /// backgrounded app; a minimised desktop window keeps the show connected.
+  final bool? releaseRadioWhenPaused;
   @override
   State<RadioPage> createState() => _RadioPageState();
 }
@@ -123,7 +132,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
     _session?.removeListener(_update);
     _session?.dispose();
     _session = RadioSession(
-      relay ? EmulatorRelayTransport() : AndroidUsbTransport(),
+      relay ? EmulatorRelayTransport() : NativeUsbTransport(),
     )..addListener(_update);
     setState(() {
       _useRelay = relay;
@@ -137,8 +146,8 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.transport != null || Platform.isAndroid) {
-      _session = RadioSession(widget.transport ?? AndroidUsbTransport())
+    if (widget.transport != null || Platform.isAndroid || Platform.isWindows) {
+      _session = RadioSession(widget.transport ?? NativeUsbTransport())
         ..addListener(_update);
       unawaited(_scan());
     }
@@ -206,7 +215,9 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.detached) _pickerConnection = null;
     if (state == AppLifecycleState.detached ||
-        (state == AppLifecycleState.paused && !_waitingForPickerResume)) {
+        ((widget.releaseRadioWhenPaused ?? Platform.isAndroid) &&
+            state == AppLifecycleState.paused &&
+            !_waitingForPickerResume)) {
       unawaited(_session?.disconnect());
     }
   }
@@ -245,7 +256,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                 child: Padding(
                   padding: EdgeInsets.all(20),
                   child: Text(
-                    'The shared application is ready for this platform. Its USB adapter is not implemented yet. Android USB is the first supported connection.',
+                    'The shared application is ready for this platform. Its USB adapter is not implemented yet. Android and Windows USB are supported.',
                   ),
                 ),
               )

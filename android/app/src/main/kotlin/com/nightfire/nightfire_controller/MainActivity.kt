@@ -2,7 +2,9 @@ package com.nightfire.nightfire_controller
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
@@ -127,10 +129,35 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "autoOpen" -> result.success(autoOpenEnabled())
+                    "setAutoOpen" -> {
+                        val enabled = call.arguments as? Boolean
+                        if (enabled == null) result.error("args", "Expected a boolean", null)
+                        else {
+                            packageManager.setComponentEnabledSetting(
+                                autoOpenComponent(),
+                                if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                                else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                PackageManager.DONT_KILL_APP,
+                            )
+                            result.success(autoOpenEnabled())
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
     }
+
+    /** The manifest's UsbAttachLauncher alias, which opens the app on attach. */
+    private fun autoOpenComponent() =
+        ComponentName(this, "${MainActivity::class.java.`package`!!.name}.UsbAttachLauncher")
+
+    private fun autoOpenEnabled() =
+        when (packageManager.getComponentEnabledSetting(autoOpenComponent())) {
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED -> false
+            // DEFAULT means the manifest's android:enabled="true".
+            else -> true
+        }
 
     private fun open(device: UsbDevice, result: MethodChannel.Result) {
         close()

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Nightfire USB radio: nice!nano, VID 0x239A, PID 0x00B3 (decimal here).
+     Field modules and the audio box run the same board, so they match too. -->
+<resources>
+    <usb-device vendor-id="9114" product-id="179" />
+</resources>

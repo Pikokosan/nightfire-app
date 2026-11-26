@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 
 import 'radio_transport.dart';
 
-class AndroidUsbTransport implements RadioTransport {
+/// The radio's native USB adapter: MainActivity.kt on Android and
+/// windows/runner/usb_serial_channel.cpp on Windows serve the same channels.
+class NativeUsbTransport implements RadioTransport {
   static const _methods = MethodChannel('com.nightfire/usb');
   static const _events = EventChannel('com.nightfire/usb_rx');
   late final Stream<Uint8List> _incoming = _events
