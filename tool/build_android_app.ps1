@@ -1,6 +1,9 @@
 param(
     [string]$JdkPath = $env:JAVA_HOME,
     [switch]$Check,
+    # Optimised build. Still signed with the debug key (android/app/build.gradle.kts),
+    # so it sideloads and updates a debug install, but cannot go on the Play Store.
+    [switch]$Release,
     [ValidateSet('android-arm64', 'android-x64')]
     [string]$TargetPlatform = 'android-arm64',
     # The local toolchain (Flutter, Android SDK, caches). It lives in the
@@ -52,8 +55,11 @@ try {
         Invoke-Flutter --suppress-analytics test --no-pub
         if ($LASTEXITCODE -ne 0) { throw "Flutter tests failed." }
     }
-    Invoke-Flutter --suppress-analytics build apk --debug --no-pub --target-platform $TargetPlatform
+    $Mode = if ($Release) { '--release' } else { '--debug' }
+    Invoke-Flutter --suppress-analytics build apk $Mode --no-pub --target-platform $TargetPlatform
     if ($LASTEXITCODE -ne 0) { throw "Android APK build failed." }
+    $Name = if ($Release) { 'app-release.apk' } else { 'app-debug.apk' }
+    Write-Output "Built build/app/outputs/flutter-apk/$Name"
 }
 finally {
     $env:FLUTTER_WINDOWS = $PreviousWindowsTarget
