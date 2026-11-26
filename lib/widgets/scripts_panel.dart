@@ -136,7 +136,7 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
         ? null
         : ScriptReport.check(
             script,
-            session?.modules.values ?? [],
+            session?.fieldModules ?? [],
             radioReady: session?.ready == true,
           );
     final events = report?.events ?? [];
@@ -299,7 +299,7 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
           SimulatedUploadPanel(
             key: ObjectKey(script),
             script: script,
-            modules: session?.modules.values.toList() ?? const [],
+            modules: session?.fieldModules.toList() ?? const [],
             radioReady: session?.ready == true,
           ),
           ExpansionTile(

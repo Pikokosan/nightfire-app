@@ -325,7 +325,8 @@ class MasterController {
   /// Arms every discovered module (the master's single ARM toggle).
   Future<bool> armAll() => _operation('Arm all modules', (epoch) async {
     if (session.armKeyLockout) throw StateError(armKeyLockoutMessage);
-    final targets = session.modules.values
+    // An audio box would NACK ARM (audio_box/design.md); disarm keeps it.
+    final targets = session.fieldModules
         .where((m) => m.seenInScan)
         .map((m) => m.uid);
     if (targets.isEmpty || running || stepping) {
@@ -594,7 +595,7 @@ class MasterController {
             '${RadioSession.firePulseMaxMs} ms',
           );
         }
-        final targets = session.modules.values
+        final targets = session.fieldModules
             .where((m) => m.seenInScan)
             .toList();
         if (targets.isEmpty) throw StateError('Scan for modules first');
@@ -665,7 +666,7 @@ class MasterController {
     }
     final plan = <int, Map<int, BigInt>>{};
     for (final event in script.events) {
-      final matches = session.modules.values
+      final matches = session.fieldModules
           .where((m) => m.group == event.channel)
           .toList();
       if (matches.length != 1 ||

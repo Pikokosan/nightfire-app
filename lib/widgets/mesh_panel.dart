@@ -445,7 +445,11 @@ class _RouteTable extends StatelessWidget {
           for (final module in sorted)
             DataRow(
               cells: [
-                DataCell(Text(module.id)),
+                DataCell(
+                  Text(
+                    module.isAudioBox ? '${module.id} (audio box)' : module.id,
+                  ),
+                ),
                 DataCell(
                   Text(module.rssi == null ? '—' : '${module.rssi} dBm'),
                 ),

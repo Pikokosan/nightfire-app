@@ -93,7 +93,7 @@ class _FirePulseSettingState extends State<FirePulseSetting> {
 
   Widget _body(RadioSession? session) {
     final modules = <FieldModule>[
-      for (final module in session?.modules.values ?? const <FieldModule>[])
+      for (final module in session?.fieldModules ?? const <FieldModule>[])
         if (module.seenInScan) module,
     ];
     final supported = session?.supportsFirePulse == true;

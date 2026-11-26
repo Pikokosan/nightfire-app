@@ -33,7 +33,7 @@ class _ManualFirePanelState extends State<ManualFirePanel> {
   }
 
   List<FieldModule> get _modules =>
-      widget.session.modules.values.where((m) => m.seenInScan).toList()
+      widget.session.fieldModules.where((m) => m.seenInScan).toList()
         ..sort((a, b) => a.group.compareTo(b.group));
 
   void _step(int delta, int count) =>

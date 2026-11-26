@@ -114,6 +114,34 @@ class _FieldModulesPanelState extends State<FieldModulesPanel> {
     super.dispose();
   }
 
+  /// An audio box has no cues to check, so its card only identifies it.
+  Widget _audioBoxCard(FieldModule box) => Card(
+    key: ValueKey('audio-box-card-${box.uid}'),
+    child: ListTile(
+      leading: const Icon(Icons.speaker_outlined),
+      title: Wrap(
+        spacing: 12,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('Audio box ${box.id}'),
+          ModuleBatteryForInfo(info: box.info),
+          if (box.rssi case final rssi?) SignalStrength(rssi: rssi),
+        ],
+      ),
+      subtitle: Text(
+        [
+          ?box.info['Firmware'],
+          'Not armed with the modules',
+          session.ready
+              ? (box.seenInScan ? 'Seen this scan' : 'Not seen in latest scan')
+              : 'Radio disconnected',
+          ?box.error,
+        ].join(' • '),
+      ),
+    ),
+  );
+
   Widget _header(FieldModule module, bool target) => LayoutBuilder(
     key: target ? _targetHeader : null,
     builder: (context, constraints) {
@@ -200,7 +228,9 @@ class _FieldModulesPanelState extends State<FieldModulesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final modules = session.modules.values.toList()
+    final modules = session.fieldModules.toList()
+      ..sort((first, second) => first.uid.compareTo(second.uid));
+    final boxes = session.audioBoxes.toList()
       ..sort((first, second) => first.uid.compareTo(second.uid));
     final visibleModules = modules
         .where(
@@ -271,6 +301,11 @@ class _FieldModulesPanelState extends State<FieldModulesPanel> {
           const SizedBox(height: 12),
           const LinearProgressIndicator(),
           Text(progress),
+        ],
+        if (boxes.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Text('Audio box', style: Theme.of(context).textTheme.titleMedium),
+          for (final box in boxes) _audioBoxCard(box),
         ],
         const SizedBox(height: 12),
         if (session.ready && !session.canQueryModules)

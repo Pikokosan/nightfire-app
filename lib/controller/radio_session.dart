@@ -47,7 +47,16 @@ class RadioSession extends ChangeNotifier {
   final int discoveryRounds;
   final Duration discoveryInterval;
   final Duration moduleTimeout;
+  /// Every discovered node: field modules, dummies and audio boxes.
   final modules = <int, FieldModule>{};
+
+  /// The nodes with cues, which arm, fire and run scripts.
+  Iterable<FieldModule> get fieldModules =>
+      modules.values.where((module) => !module.isAudioBox);
+
+  /// Audio boxes (device type 0x30): no cues, never armed.
+  Iterable<FieldModule> get audioBoxes =>
+      modules.values.where((module) => module.isAudioBox);
   int? _discoverNonce;
   int _nonce = 0;
   Completer<NfcpPacket>? _modulePending;
@@ -379,8 +388,9 @@ class RadioSession extends ChangeNotifier {
       if (data.length == 12 && readUnsigned(data, 10, 2) != _discoverNonce) {
         return;
       }
+      // An audio box reports 0 cues; every other node has 1-64.
       if (readUnsigned(data, 2, 4) != packet.source ||
-          data[6] < 1 ||
+          (data[6] < 1 && data[7] != FieldModule.audioBoxType) ||
           data[6] > 64) {
         return;
       }
@@ -543,10 +553,15 @@ class RadioSession extends ChangeNotifier {
         }
       }
       if (epoch != _epoch) return;
-      final count = modules.values.where((module) => module.seenInScan).length;
-      status = count == 0
+      final count = fieldModules.where((module) => module.seenInScan).length;
+      final boxes = audioBoxes.where((module) => module.seenInScan).length;
+      final found = [
+        if (count > 0) '$count field module${count == 1 ? '' : 's'}',
+        if (boxes > 0) '$boxes audio box${boxes == 1 ? '' : 'es'}',
+      ];
+      status = found.isEmpty
           ? 'No field modules replied. Check their power, network and channel.'
-          : '$count field module${count == 1 ? '' : 's'} discovered';
+          : '${found.join(' and ')} discovered';
     } catch (error) {
       if (epoch == _epoch) status = '$error';
     } finally {
@@ -565,7 +580,7 @@ class RadioSession extends ChangeNotifier {
       throw ArgumentError('Group must be 0–65535.');
     }
     if (group == module.group) return true;
-    if (modules.values.any(
+    if (fieldModules.any(
       (other) => other.uid != uid && other.group == group,
     )) {
       throw ArgumentError(
@@ -652,11 +667,11 @@ class RadioSession extends ChangeNotifier {
   }
 
   Future<void> checkAllContinuity() async {
-    if (busy || !canQueryModules || modules.isEmpty) return;
+    if (busy || !canQueryModules || fieldModules.isEmpty) return;
     busy = true;
     await waitForAutoContinuity();
     final epoch = _epoch;
-    final uids = modules.keys.toList()..sort();
+    final uids = fieldModules.map((module) => module.uid).toList()..sort();
     var updated = 0;
     var failed = 0;
     try {
@@ -871,7 +886,7 @@ class RadioSession extends ChangeNotifier {
         interfaceStatus?.switchPosition == 2) {
       return;
     }
-    final candidates = modules.values
+    final candidates = fieldModules
         .where((module) => module.seenInScan)
         .toList();
     if (candidates.isEmpty) return;

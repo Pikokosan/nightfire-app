@@ -21,6 +21,11 @@ class FieldModule {
   final int cueCount;
   final int deviceType;
   final int protocolVersion;
+
+  /// DISCOVER device type of an audio box (audio_box/design.md); field
+  /// modules are 0x20, dummies 0x10. A box has no cues and cannot be armed.
+  static const audioBoxType = 0x30;
+  bool get isAudioBox => deviceType == audioBoxType;
   String get id => '0x${uid.toRadixString(16).padLeft(8, '0').toUpperCase()}';
   DateTime? lastSeen;
   bool seenInScan = false;

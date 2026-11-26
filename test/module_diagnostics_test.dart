@@ -15,6 +15,9 @@ class FieldRadio implements RadioTransport {
   final measurementTargets = <int>[];
   List<int> moduleUids = [uid];
   final silentUids = <int>{};
+
+  /// UIDs that answer discovery as an audio box: 0 cues, device type 0x30.
+  final boxUids = <int>{};
   final groups = <int, int>{};
   bool respond = true;
   bool badNonce = false;
@@ -65,8 +68,8 @@ class FieldRadio implements RadioTransport {
             final data = [
               ...bigEndian(groups[uid] ?? 1, 2),
               ...bigEndian(uid, 4),
-              4,
-              1,
+              boxUids.contains(uid) ? 0 : 4,
+              boxUids.contains(uid) ? 0x30 : 1,
               0x20,
               0,
               ...nonce,
@@ -123,6 +126,27 @@ RadioSession sessionFor(FieldRadio radio) =>
     RadioSession(radio, discoveryRounds: 1, discoveryInterval: Duration.zero);
 
 void main() {
+  test('discovery keeps an audio box apart from the field modules', () async {
+    const box = 0x62a75130;
+    final radio = FieldRadio()
+      ..moduleUids = [FieldRadio.uid, box]
+      ..boxUids.add(box);
+    final session = sessionFor(radio);
+    await session.connect('field');
+    await session.discoverModules();
+    expect(session.modules.keys, containsAll([FieldRadio.uid, box]));
+    expect(session.modules[box]!.isAudioBox, isTrue);
+    expect(session.modules[box]!.cueCount, 0);
+    expect(session.fieldModules.map((m) => m.uid), [FieldRadio.uid]);
+    expect(session.audioBoxes.map((m) => m.uid), [box]);
+    expect(session.status, '1 field module and 1 audio box discovered');
+
+    radio.measurementTargets.clear();
+    await session.checkAllContinuity();
+    expect(radio.measurementTargets, [FieldRadio.uid]);
+    session.dispose();
+  });
+
   test(
     'Batch measures every discovered module and continues after a timeout',
     () async {

@@ -100,7 +100,7 @@ class _ModuleSettingsState extends State<ModuleSettings> {
                 if (value == null || value < 0 || value > 65535) {
                   return 'Enter a group from 0 to 65535.';
                 }
-                if (widget.session.modules.values.any(
+                if (widget.session.fieldModules.any(
                   (other) => other.uid != module.uid && other.group == value,
                 )) {
                   return 'Another discovered module uses this group.';

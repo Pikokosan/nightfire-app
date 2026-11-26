@@ -36,6 +36,9 @@ class MasterRadio implements RadioTransport {
   final scriptIds = <int, int>{};
   final scriptCounts = <int, int>{};
   final armed = <int, bool>{};
+
+  /// Audio boxes report 0 cues in OUTPUT_STATUS, like audio_main.py.
+  final boxes = <int>{};
   final scriptRunning = <int, bool>{};
   final fireSequences = <int, int>{};
   final lastFireMasks = <int, BigInt>{};
@@ -141,7 +144,7 @@ class MasterRadio implements RadioTransport {
       reply(target, 0x28, [
         1,
         flags,
-        cueCount,
+        boxes.contains(target) ? 0 : cueCount,
         ...List.filled(8, 0),
         ...fixedMask(lastFireMasks[target] ?? BigInt.zero),
         ...bigEndian(fireSequences[target] ?? 0, 4),
@@ -607,6 +610,29 @@ void main() {
     expect(await session.master.disarmAll(), isTrue);
     expect(session.master.armed, isEmpty);
     expect(radio.armed.values, everyElement(isFalse));
+  });
+
+  test('arm all leaves out an audio box; disarm all includes it', () async {
+    const box = 0x62a75130;
+    session.modules[box] = FieldModule(box, 1, 0, FieldModule.audioBoxType)
+      ..seenInScan = true;
+    radio.boxes.add(box);
+    expect(await session.master.armAll(), isTrue);
+    expect(session.master.armed, {uid});
+    expect(
+      radio.packets.where((p) => p.command == 0x10).map((p) => p.target),
+      isNot(contains(box)),
+    );
+    radio.packets.clear();
+    expect(
+      await session.master.disarmAll(),
+      isTrue,
+      reason: session.master.status,
+    );
+    expect(
+      radio.packets.where((p) => p.command == 0x11).map((p) => p.target),
+      contains(box),
+    );
   });
 
   test('arm all reports modules that did not confirm ARM', () async {

@@ -70,8 +70,10 @@ class OutputStatus {
   final BigInt activeMask, lastFireMask;
   final int? scriptId;
 
+  /// An audio box answers with 0 cues and nothing armed; the caller checks
+  /// the count against discovery.
   static OutputStatus parse(List<int> data) {
-    if (data.length != 27 || data[0] != 1 || data[2] < 1 || data[2] > 64) {
+    if (data.length != 27 || data[0] != 1 || data[2] > 64) {
       throw const FormatException('Invalid output status response');
     }
     final flags = data[1];
