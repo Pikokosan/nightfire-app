@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../controller/radio_session.dart';
 import '../protocol/bridge_codec.dart';
+import 'usb_install_panel.dart';
 
 typedef PickedFile = ({String name, List<int> bytes});
 
@@ -170,7 +171,8 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
     );
 
     final stateNote = !session.ready
-        ? 'Connect the radio in Radio first.'
+        ? 'Connect the radio in Radio first to update over the air. A '
+              'board plugged in over USB can be repaired in USB install below.'
         : !master.supported
         ? 'Firmware updates need usb-master-0.4 bridge firmware.'
         : master.armed.isNotEmpty || master.running || master.stepping
@@ -397,6 +399,7 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
             ),
           ),
         ),
+        UsbInstallPanel(session: session, pick: _pick),
       ],
     );
   }

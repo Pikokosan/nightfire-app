@@ -194,6 +194,43 @@ with C++** workload, and Windows Developer Mode for plugin symlinks:
 The app is `build/windows/x64/runner/Debug/nightfire_controller.exe` (`-Release`
 for an optimised build).
 
+### USB install (repairing a module)
+
+If an update over the radio fails and leaves a field module or audio box
+unable to answer, plug the board into the tablet or PC with a USB data cable
+and use **Firmware > USB install**: Scan USB, Read board, choose the same
+files as for the radio update (the field module needs `field_main.mpy`; the
+audio box needs `audio_main`, `player_link`, `nfcp`, `module_ota`,
+`nrf_module_common`, `mesh` and `module_link` as `.mpy`), then Install over
+USB. It talks to the board's MicroPython raw REPL, which is part of the
+MicroPython image, so it works even when the Nightfire files are broken. Each
+file is written as `.tmp`, checked on the board (size and Adler-32), and only
+then renamed over the old one; `main.py` is replaced last and the board
+restarts. The board's config is kept unless a new `nrf_node_config` is
+chosen. The radio is disconnected while the USB connection is lent to the
+install. It works on Android and Windows, which have USB adapters; macOS
+needs its serial adapter first, and iOS cannot open USB serial devices.
+
+A running field module may take no USB input at all: on the bench (field
+0.3.6, 2026-11-26) it ignored Ctrl-C after any `machine.reset()` or soft
+reboot, and the PC uploader timed out the same way. A board that has just been
+plugged in listens. So when a board does not answer, turn on **Catch the board
+as it starts**: the app asks you to unplug the board and plug it back in, and
+stops it as it powers up (on Android it follows the board to its new USB
+device). The install then reads the board itself, so one replug is enough.
+Verified on the bench: field_main.mpy installed this way on module
+0xD96E30DD from the Windows app and again from a Galaxy Tab A9+ (SM-X210,
+Android 16) over USB-C; each time the module then answered discovery with
+firmware 0.3.6 and its group and config intact. On Android a replugged board
+asks for USB permission again: tap OK straight away, as the board only listens
+for a short time after power-up. Only a board reporting the USB product name
+"Nightfire Radio" opens the app when plugged in
+(`android/app/src/main/res/xml/nightfire_usb_device.xml`); field modules
+("Nightfire Field") and the audio box ("Nightfire Audio") share its VID/PID
+but do not, so Android does not offer to remember them either. Keep the app in front during an Android
+install: pausing the app disconnects USB (the old files stay in place). The lasting fix is in the field firmware: its radio loop
+should keep servicing USB.
+
 ### Android
 
 The debug APK is `build/app/outputs/flutter-apk/app-debug.apk`. It is a development

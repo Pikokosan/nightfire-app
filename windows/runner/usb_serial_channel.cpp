@@ -141,9 +141,9 @@ std::vector<UsbSerialChannel::Port> UsbSerialChannel::FindRadios() {
             reinterpret_cast<PBYTE>(friendly),
             sizeof(friendly) - sizeof(wchar_t), nullptr) &&
         friendly[0]) {
-      label = std::wstring(L"Nightfire radio • ") + friendly;
+      label = std::wstring(L"Nightfire board • ") + friendly;
     } else {
-      label = std::wstring(L"Nightfire radio (") + name + L")";
+      label = std::wstring(L"Nightfire board (") + name + L")";
     }
     radios.push_back({name, label});
   }

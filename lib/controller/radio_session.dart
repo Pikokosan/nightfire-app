@@ -949,6 +949,14 @@ class RadioSession extends ChangeNotifier {
     }
   }
 
+  /// Lends the USB connection to something else, such as a USB install on
+  /// a plugged-in board. While lent the radio cannot be connected.
+  void lendUsb(bool lent) {
+    busy = lent;
+    status = lent ? 'USB connection in use by USB install' : 'Disconnected';
+    notifyListeners();
+  }
+
   Future<void> disconnect() async {
     _epoch++;
     ready = false;

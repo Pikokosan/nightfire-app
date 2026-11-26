@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Nightfire USB radio: nice!nano, VID 0x239A, PID 0x00B3 (decimal here).
-     Field modules and the audio box run the same board, so they match too. -->
+<!-- Opens the app for the Nightfire USB radio only: nice!nano, VID 0x239A,
+     PID 0x00B3 (decimal here). Field modules and the audio box run the same
+     board with the same VID/PID, so the radio is told apart by the USB product
+     name its MicroPython image reports ("Nightfire Radio"; the others report
+     "Nightfire Field" and "Nightfire Audio"). A radio on an older image without
+     that name no longer opens the app; flash the Nightfire Radio image. -->
 <resources>
-    <usb-device vendor-id="9114" product-id="179" />
+    <usb-device vendor-id="9114" product-id="179" product-name="Nightfire Radio" />
 </resources>
