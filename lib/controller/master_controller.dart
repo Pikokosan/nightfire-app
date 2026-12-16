@@ -86,16 +86,44 @@ class MasterController {
     _chaseLive = false;
   }
 
+  /// The last track an audio box confirmed it has, and its length.
+  ({int uid, int track, int? lengthMs})? readyTrack;
+
+  /// The track playing on its own, with no show following it.
+  ({int uid, int track, String file})? soundCheck;
+  Timer? _soundTimer;
+  int _soundMisses = 0;
+
+  /// After a track stops or ends the box repeats that for about a second. A
+  /// module waiting for its music would take it as the end of the show.
+  Duration audioSettle = const Duration(milliseconds: 1300);
+
+  /// Where the sound check is in the track.
+  int get soundCheckMs => soundCheck == null ? 0 : _musicMs;
+
+  int get _musicMs {
+    final audio = audioStatus;
+    if (audio == null) return 0;
+    final position =
+        audio.positionMs +
+        (audio.state == ShowState.playing
+            ? _clock.elapsedMilliseconds - _audioStatusAtMs
+            : 0);
+    final length = audio.lengthMs;
+    return length == null ? position : math.min(position, length);
+  }
+
+  void _endSoundCheck() {
+    _soundTimer?.cancel();
+    _soundTimer = null;
+    soundCheck = null;
+  }
+
   int get ticks => _clock.elapsedMilliseconds & 0x3fffffff;
   int get elapsedMs {
     if (!running) return 0;
     if (chase == null) return _clock.elapsedMilliseconds - _startMs;
-    final audio = audioStatus;
-    if (audio == null) return 0;
-    return audio.positionMs +
-        (audio.state == ShowState.playing
-            ? _clock.elapsedMilliseconds - _audioStatusAtMs
-            : 0);
+    return _musicMs;
   }
 
   bool get supported =>
@@ -125,6 +153,8 @@ class MasterController {
     pausedAtMs = null;
     completed = false;
     _endChase();
+    _endSoundCheck();
+    readyTrack = null;
     audioStatus = null;
     interrupted = true;
     status = 'Session ended. Remote arm state is unknown.';
@@ -302,7 +332,10 @@ class MasterController {
         output.activeMask != BigInt.zero) {
       throw StateError('Field output hardware did not confirm DISARM');
     }
-    session._note(ShowLogKind.action, ShowLogRecord.disarmed, uid: uid);
+    // An audio box answers too, but it was never armed.
+    if (session.modules[uid]?.isAudioBox != true) {
+      session._note(ShowLogKind.action, ShowLogRecord.disarmed, uid: uid);
+    }
   }
 
   /// Runs [action] on every module, continuing past per-module failures the
@@ -435,8 +468,11 @@ class MasterController {
       pending.completeError(StateError('Stopped by operator'));
     }
     // Stopping the music is a courtesy: the modules stop on STOP/DISARM.
-    final box = chase;
+    final sound = soundCheck;
+    final box =
+        chase ?? (sound == null ? null : (uid: sound.uid, track: sound.track));
     _endChase();
+    _endSoundCheck();
     status = 'Sending STOP and DISARM; remote state unconfirmed';
     session.notifyListeners();
     Object? failure;
@@ -923,15 +959,187 @@ class MasterController {
     },
   );
 
+  Future<AudioStatus> _boxStatus(int uid, int epoch) async {
+    for (var attempt = 1; ; attempt++) {
+      _check(epoch);
+      try {
+        final reply = await session._queryModule(
+          uid,
+          0x7c,
+          0x7d,
+          frame: moduleQuery(uid, 0x7c),
+        );
+        _check(epoch);
+        return AudioStatus.parse(reply.data);
+      } on TimeoutException {
+        if (attempt >= statusAttempts) {
+          throw StateError('The audio box did not answer');
+        }
+      }
+    }
+  }
+
+  /// Leaves the box stopped and quiet with [file] loaded.
+  Future<void> _prepareBox(int uid, String file, int epoch) async {
+    final track = ShowAudio.trackOf(file);
+    _endSoundCheck();
+    readyTrack = null;
+    final before = await _boxStatus(uid, epoch);
+    if (before.state == ShowState.playing || before.state == ShowState.paused) {
+      await _ack(uid, 0x7b, epoch, const [], audioStop(uid, before.trackId));
+    }
+    if (before.state != ShowState.stopped || before.positionMs > 0) {
+      await Future<void>.delayed(audioSettle);
+      _check(epoch);
+    }
+    try {
+      await _ack(uid, 0x79, epoch, const [], audioLoad(uid, track));
+    } on ModuleRejection catch (error) {
+      throw StateError(
+        error.code == 3
+            ? '$file is not on the audio box, or it can\'t play it'
+                  '${track > 999 ? '. Names that aren\'t 001.wav to 999.wav '
+                            'need audio-player 0.3.0 or later' : ''}'
+            : 'The audio box could not load $file '
+                  '(code ${error.code}). Check its player',
+      );
+    }
+    final loaded = await _boxStatus(uid, epoch);
+    if (loaded.trackId != track || loaded.state != ShowState.stopped) {
+      throw StateError('The audio box did not confirm $file');
+    }
+    readyTrack = (uid: uid, track: track, lengthMs: loaded.lengthMs);
+  }
+
+  void _needIdle() {
+    if (running || stepping || paused) {
+      throw StateError('Stop the show first');
+    }
+    if (!bridgeSupportsChase(session.values['Firmware'])) {
+      throw StateError(
+        'The audio box needs radio firmware usb-master-0.4.7 or later',
+      );
+    }
+  }
+
+  /// Asks the box for [file] and its length, stopping anything it plays.
+  Future<bool> checkFile(int uid, String file) =>
+      _operation('Check $file', (epoch) async {
+        _needIdle();
+        await _prepareBox(uid, file, epoch);
+      }, uid: uid);
+
+  /// Plays [file] on its own. Modules ignore an audio box unless a show was
+  /// started that follows it, so this can't fire anything; it is still
+  /// refused while anything is armed.
+  Future<bool> startSoundCheck(int uid, String file) =>
+      _operation('Sound check, $file', (epoch) async {
+        final track = ShowAudio.trackOf(file);
+        _needIdle();
+        if (armed.isNotEmpty) {
+          throw StateError('Disarm every module before a sound check');
+        }
+        await _prepareBox(uid, file, epoch);
+        // Set first: STOP must reach the box even if its reply is lost.
+        soundCheck = (uid: uid, track: track, file: file);
+        audioStatus = null;
+        try {
+          await _ack(uid, 0x7a, epoch, const [], audioPlay(uid, track));
+          audioStatus = await _boxStatus(uid, epoch);
+          _audioStatusAtMs = _clock.elapsedMilliseconds;
+        } catch (_) {
+          _endSoundCheck();
+          if (supported && session._epoch == epoch) {
+            try {
+              await session._request(0x10, audioStop(uid, track));
+            } catch (_) {
+              // The first failure is the one to report.
+            }
+          }
+          rethrow;
+        }
+        _soundMisses = 0;
+        _soundTimer = Timer.periodic(
+          const Duration(seconds: 1),
+          (_) => _pollSoundCheck(epoch),
+        );
+      }, uid: uid);
+
+  Future<bool> stopSoundCheck() => _operation('Stop sound check', (
+    epoch,
+  ) async {
+    final box = soundCheck;
+    if (box == null) return; // It ended by itself meanwhile.
+    await _ack(box.uid, 0x7b, epoch, const [], audioStop(box.uid, box.track));
+    _endSoundCheck();
+  });
+
+  /// Follows the sound check in the background, when nothing else is using
+  /// the radio, like the automatic continuity check.
+  void _pollSoundCheck(int epoch) {
+    final box = soundCheck;
+    if (box == null || session._epoch != epoch) {
+      _endSoundCheck();
+      return;
+    }
+    if (session.busy || stopping || session._autoCheck != null) {
+      session.notifyListeners();
+      return;
+    }
+    final check = _readSoundCheck(box, epoch);
+    session._autoCheck = check;
+    check.whenComplete(() {
+      if (identical(session._autoCheck, check)) session._autoCheck = null;
+    });
+  }
+
+  Future<void> _readSoundCheck(
+    ({int uid, int track, String file}) box,
+    int epoch,
+  ) async {
+    void over(String text) {
+      _endSoundCheck();
+      status = text;
+    }
+
+    try {
+      final reply = await session._queryModule(
+        box.uid,
+        0x7c,
+        0x7d,
+        frame: moduleQuery(box.uid, 0x7c),
+      );
+      if (session._epoch != epoch || soundCheck != box) return;
+      final audio = AudioStatus.parse(reply.data);
+      _soundMisses = 0;
+      audioStatus = audio;
+      _audioStatusAtMs = _clock.elapsedMilliseconds;
+      if (audio.trackId != box.track) {
+        over('The audio box is playing another file');
+      } else if (audio.state == ShowState.ended) {
+        over('Sound check finished');
+      } else if (audio.state == ShowState.stopped) {
+        over('The audio box stopped the music. Check its player');
+      }
+    } catch (_) {
+      if (session._epoch != epoch || soundCheck != box) return;
+      if (++_soundMisses >= audioMissLimit) {
+        over('The audio box stopped answering; it may still be playing');
+      }
+    } finally {
+      session.notifyListeners();
+    }
+  }
+
   /// Starts the uploaded show following an audio box: every module gets a
-  /// chase START naming [boxUid] and [trackId], then the box is told to
+  /// chase START naming [boxUid] and [file]'s number, then the box is told to
   /// play. Cues fire on the music's position, [audioOffsetMs] later
   /// (negative: earlier). Firmware that does not follow an audio box is
   /// refused before anything is sent; a module that still answers a chase
   /// START with a plain ACK (it would run on its own clock) is stopped.
   Future<bool> startChase({
     required int boxUid,
-    required int trackId,
+    required String file,
     int audioOffsetMs = 0,
   }) => _operation('Start show with audio', (epoch) async {
     if (document == null ||
@@ -949,9 +1157,7 @@ class MasterController {
     if (uploaded.containsKey(boxUid)) {
       throw StateError('The audio box cannot also be a script module');
     }
-    if (trackId < 0 || trackId > 0xffff) {
-      throw StateError('Track must be 0-65535');
-    }
+    final trackId = ShowAudio.trackOf(file);
     for (final uid in uploaded.keys) {
       final module = session.modules[uid];
       final info = module?.info ?? const <String, String>{};
@@ -969,10 +1175,15 @@ class MasterController {
         uid: scriptStartChase(uid, scriptId!, boxUid, trackId, audioOffsetMs),
     };
     final play = audioPlay(boxUid, trackId);
+    // A box still playing this track would set the show off part-way through
+    // as soon as a module started listening.
+    await _prepareBox(boxUid, file, epoch);
     tally.abandoned();
     session._note(
       ShowLogKind.action,
-      'Script started with audio box track $trackId: "${document!.name}"',
+      'Script started with $file: '
+      '"${document!.name}"'
+      '${audioOffsetMs == 0 ? '' : ', cues $audioOffsetMs ms from the music'}',
     );
     stepIndex = 0;
     completed = false;
@@ -1057,7 +1268,7 @@ class MasterController {
     }
     _audioMisses = 0;
     if (audio.trackId != box.track) {
-      throw StateError('Audio box is playing another track');
+      throw StateError('Audio box is playing another file');
     }
     audioStatus = audio;
     _audioStatusAtMs = _clock.elapsedMilliseconds;
@@ -1065,7 +1276,7 @@ class MasterController {
       case ShowState.playing || ShowState.paused:
         return;
       case ShowState.stopped:
-        throw StateError('Audio box stopped the track');
+        throw StateError('Audio box stopped the music');
       case ShowState.ended:
         await _finishChase(epoch);
     }

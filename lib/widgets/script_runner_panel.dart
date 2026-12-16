@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../controller/radio_session.dart';
+import '../controller/show_audio_check.dart';
 import '../scripts/script_document.dart';
 
 /// Runs a loaded script: send it to the modules, arm, then start, pause,
@@ -83,6 +84,11 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         scriptUids.every(master.armed.contains);
     final running = master?.running == true;
     final paused = master?.paused == true;
+    final withAudio = script?.audio.on == true;
+    final chasing = master?.chase != null;
+    final audio = withAudio && session != null
+        ? ShowAudioCheck(session, script!)
+        : null;
     final stepping = master?.stepping == true;
     final active = running || paused || stepping;
     final interrupted = master?.interrupted == true;
@@ -99,8 +105,10 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         : paused
         ? master!.pausedAtMs!
         : 0;
+    // With music the clock is the position in the track.
+    final delay = withAudio ? script!.audio.delayMs ?? 0 : 0;
     final next = script?.events
-        .where((e) => e.timeMs >= clock)
+        .where((e) => e.timeMs + delay >= clock)
         .fold<ScriptEvent?>(
           null,
           (best, e) => best == null || e.timeMs < best.timeMs ? e : best,
@@ -123,7 +131,7 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         ? 'Turn the ARM key to SAFE, then arm the script modules.'
         : !allArmed
         ? 'Arm the script modules.'
-        : null;
+        : audio?.blocked;
 
     final canSend =
         supported &&
@@ -135,7 +143,7 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         !active;
     final canStart =
         blocked == null && !busy && !running && !stepping && !master!.stopping;
-    final canPause = running && !busy;
+    final canPause = running && !busy && !chasing;
     final canStop = active && !busy && !master!.stopping;
     final canArm =
         supported &&
@@ -150,6 +158,8 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
 
     final (stateText, stateColor) = !supported
         ? ('OFFLINE', theme.colorScheme.outline)
+        : running && chasing && master!.audioStatus == null
+        ? ('WAITING FOR MUSIC', Colors.amber)
         : running
         ? ('RUNNING', Colors.lightGreen)
         : paused
@@ -281,13 +291,23 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
                   filled: false,
                 ),
                 big(
-                  paused ? 'Resume' : 'Start',
+                  paused
+                      ? 'Resume'
+                      : withAudio
+                      ? 'Start with music'
+                      : 'Start',
                   Icons.play_arrow,
                   canStart
                       ? () => _run(
-                          () => master.startScript(
-                            offsetMs: master.pausedAtMs ?? 0,
-                          ),
+                          () => withAudio
+                              ? master.startChase(
+                                  boxUid: audio!.box!.uid,
+                                  file: script!.audio.file!,
+                                  audioOffsetMs: delay,
+                                )
+                              : master.startScript(
+                                  offsetMs: master.pausedAtMs ?? 0,
+                                ),
                         )
                       : null,
                   color: Colors.green.shade700,
@@ -338,6 +358,10 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
               const LinearProgressIndicator(),
             ],
             const SizedBox(height: 12),
+            if (chasing)
+              const Text(
+                'Following the music. It can be stopped but not paused.',
+              ),
             if (blocked != null && !active)
               Text(blocked, style: const TextStyle(color: Colors.amber)),
             if (master != null && supported) Text(master.status),
@@ -358,7 +382,7 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
                     runSpacing: 8,
                     children: [
                       OutlinedButton(
-                        onPressed: canStart && !paused
+                        onPressed: canStart && !paused && !withAudio
                             ? () => _run(() => _startAtOffset(master))
                             : null,
                         child: const Text('Start at offset'),

@@ -14,6 +14,7 @@ import 'field_module.dart';
 import 'system_arm_status.dart';
 import '../protocol/master_codec.dart';
 import '../scripts/script_document.dart';
+import '../scripts/show_audio.dart';
 
 part 'master_controller.dart';
 

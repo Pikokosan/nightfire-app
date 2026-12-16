@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../controller/field_module.dart';
 import '../controller/radio_session.dart';
+import '../controller/show_audio_check.dart';
 import '../controller/show_checklist.dart';
 import '../scripts/script_document.dart';
 import '../settings/battery_settings.dart';
@@ -46,6 +47,18 @@ class _ChecklistPanelState extends State<ChecklistPanel> {
         return;
       }
       await session.checkAllContinuity();
+      final script = widget.script;
+      if (!mounted ||
+          script == null ||
+          !script.audio.on ||
+          !identical(session, widget.session)) {
+        return;
+      }
+      final box = ShowAudioCheck(session, script).box;
+      final file = script.audio.file;
+      if (box != null && file != null) {
+        await session.master.checkFile(box.uid, file);
+      }
     } finally {
       if (mounted) setState(() => _checking = false);
     }

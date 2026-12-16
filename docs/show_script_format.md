@@ -37,9 +37,34 @@ is a comment.
 | `#Trigger Channel` | COBRA: the remote channel that starts the script | Read but not used |
 | `#Trigger Button` | COBRA: the remote button that starts the script | Read but not used |
 | `#Script Name` | The show's name | Shown as the script's name. Without it, the file name is used |
+| `#AudioBox Filename` | The show's music on the audio box | Turns on **Show audio** with that file. See [Music](#music) |
+| `#Cue Delay` | Nightfire only: how long after the music the cues fire, in ms | Sets the **cue delay** under Show audio. Negative is earlier |
 
 The header row must start with `#Trigger Channel`. The row after it holds the
-values. Only `#Script Name` is used, wherever it is in the header.
+values. Only `#Script Name`, `#AudioBox Filename` and `#Cue Delay` are used, wherever
+they are in the header.
+
+### Music
+
+To load a show's music with its script, add the `#AudioBox Filename` column (the
+name COBRA uses) with the file's name on the audio box's SD card:
+
+```csv
+#Trigger Channel,#Trigger Button,#AudioBox Filename,#Cue Delay,#Script Name
+1,1,July Finale.wav,-40,July show
+```
+
+- Any `.wav` name works, in capitals or not. Names other than `001.wav` to `999.wav`
+  need **audio-player 0.3.0** or later on the audio box's player.
+- With a name the box can't play, such as an `.mp3`, the app turns Show audio on and
+  warns you, and Start waits until you enter another file or turn Show audio off.
+- `#Cue Delay` is optional: whole milliseconds from -30000 to 30000. -40 fires every
+  cue 40 ms before its place in the music.
+- The script only names the music. The file itself has to be in the main folder of the
+  box's SD card (no subfolders): 16-bit stereo, with the time code on the right channel.
+- Loading the script again uses the music and delay it gives, even if you had changed
+  them in the app. Whatever it leaves out stays as it was in the app.
+- Leave the column out, or its value blank, for a show with no music.
 
 ## Event block
 
@@ -71,8 +96,8 @@ All of these mean 1 minute 2.5 seconds:
 - Seconds and minutes after a `:` must be below 60.
 - The longest show is about 49.7 days (2³² − 1 ms).
 - Negative or unreadable times are errors, never treated as zero.
-- In a show that follows an audio box, the time is the position in the music
-  track, shifted by the audio offset you set when starting it.
+- In a show that follows an audio box, the time is the position in the
+  music, shifted by the cue delay set under **Show audio**.
 
 ### Channel is the module's group
 

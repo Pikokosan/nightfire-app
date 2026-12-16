@@ -3,6 +3,7 @@ import '../scripts/script_document.dart';
 import '../settings/battery_settings.dart';
 import 'field_module.dart';
 import 'radio_session.dart';
+import 'show_audio_check.dart';
 import 'system_arm_status.dart';
 
 /// How one line of the checklist stands. [waiting] means an earlier line has
@@ -130,6 +131,10 @@ class ShowChecklist {
               'Needs the radio',
             ),
       scriptItem,
+      if (script != null && script.audio.on)
+        radioOk
+            ? _audio(session!, script)
+            : const CheckItem('Audio', CheckState.waiting, 'Needs the radio'),
     ];
 
     if (!radioOk || !scriptOk) {
@@ -251,6 +256,46 @@ class ShowChecklist {
       problems,
       pass: '${script.name} • ${_count(script.events.length, 'cue event')}',
       failed: '${script.name} has errors',
+    );
+  }
+
+  /// Only listed for a show that follows the music.
+  static CheckItem _audio(RadioSession session, ScriptDocument script) {
+    const title = 'Audio';
+    final audio = ShowAudioCheck(session, script);
+    final box = audio.box;
+    final focus = box == null ? null : ModuleFocus(uid: box.uid);
+    final blocked = audio.blocked;
+    final rssi = box?.rssi;
+    final length = audio.trackMs;
+    return CheckItem.from(
+      title,
+      [
+        if (blocked != null) CheckProblem(blocked),
+        for (final text in audio.unreachable) CheckProblem(text),
+        if (audio.silent)
+          CheckProblem(
+            'Audio box ${box!.id} has no player fitted, so it makes no sound.',
+            blocking: false,
+            focus: focus,
+          ),
+        if (box?.lastDeliveryFailed == true)
+          CheckProblem(
+            'Audio box ${box!.id}: the last message to it was not delivered',
+            blocking: false,
+            focus: focus,
+          )
+        else if (rssi != null && rssi < weakSignalDbm)
+          CheckProblem(
+            'Audio box ${box!.id}: weak signal, $rssi dBm',
+            blocking: false,
+            focus: focus,
+          ),
+      ],
+      pass:
+          '${script.audio.file ?? ''}'
+          '${length == null ? '' : ' • ${ScriptEvent.clock(length)}'}',
+      failed: 'Not ready to follow the music',
     );
   }
 

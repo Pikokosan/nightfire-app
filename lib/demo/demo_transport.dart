@@ -35,6 +35,9 @@ class DemoTransport implements RadioTransport {
     ),
   ];
 
+  /// Plays tracks on a clock, with no sound.
+  final box = DemoAudioBox();
+
   /// The simulated ARM key. Off (SAFE) whenever the demo radio connects.
   bool keyArmed = false;
 
@@ -86,6 +89,7 @@ class DemoTransport implements RadioTransport {
 
   void _makeSafe() {
     keyArmed = false;
+    box.stop(_now);
     for (final module in modules) {
       module.disarm();
     }
@@ -112,7 +116,7 @@ class DemoTransport implements RadioTransport {
         ),
       );
 
-  void _moduleReply(DemoModule module, int command, List<int> data) {
+  void _moduleReply(DemoNode module, int command, List<int> data) {
     _received++;
     _later(
       usbLine(
@@ -241,7 +245,7 @@ class DemoTransport implements RadioTransport {
         _answer(request, [_led]);
       case 0x1c:
         _answer(request, const [0]);
-        for (final module in modules) {
+        for (final DemoNode module in [...modules, box]) {
           _moduleReply(module, 0x35, [
             ...bigEndian(_network, 2),
             _channel,
@@ -259,7 +263,7 @@ class DemoTransport implements RadioTransport {
   /// Delivers one module packet. Returns the modules it reached, or null when
   /// the radio refuses it: like the real one, it neither arms nor fires
   /// unless the key is on ARM.
-  List<DemoModule>? _transmit(List<int> frame) {
+  List<DemoNode>? _transmit(List<int> frame) {
     final packet = decodeNfcp(frame);
     if (packet == null) return null;
     const arming = [0x10, 0x20, 0x72, 0x76];
@@ -268,8 +272,13 @@ class DemoTransport implements RadioTransport {
       _sync = readUnsigned(packet.data, 0, 4) - _now;
     }
     final broadcast = packet.target == null;
+    // Modules catch up with the music before this packet can change it.
+    box.advance(_now);
+    for (final module in modules) {
+      module.follow(box, _now);
+    }
     final reached = [
-      for (final module in modules)
+      for (final DemoNode module in [...modules, box])
         if (broadcast || module.uid == packet.target) module,
     ];
     for (final module in reached) {
@@ -286,8 +295,152 @@ class DemoTransport implements RadioTransport {
   }
 }
 
+/// Anything the demo radio can reach.
+abstract interface class DemoNode {
+  int get uid;
+  int get group;
+  int get rssi;
+  int? get relay;
+  (int, List<int>)? receive(
+    int command,
+    List<int> data,
+    int now,
+    int? sync, {
+    required bool broadcast,
+  });
+}
+
+/// The simulated audio box. It keeps a track's position like the real one.
+class DemoAudioBox implements DemoNode {
+  @override
+  final int uid = 0xDE3000A0;
+  @override
+  final int group = 3;
+  @override
+  final int rssi = -55;
+  @override
+  int? get relay => null;
+
+  /// Track lengths in ms. Track 1 fits the demo show; track 2 ends before it.
+  static const tracks = {1: 24000, 2: 10000};
+
+  int track = 0;
+
+  /// 0 stopped, 1 playing, 3 ended.
+  int state = 0;
+  int _position = 0;
+
+  /// When track position 0 fell, and when the track last stopped, on the
+  /// transport's clock.
+  int zero = 0, finishedAt = 0;
+
+  bool get playing => state == 1;
+
+  void advance(int now) {
+    if (!playing) return;
+    _position = now - zero;
+    final length = tracks[track]!;
+    if (_position < length) return;
+    _position = length;
+    finishedAt = zero + length;
+    state = 3;
+  }
+
+  void stop(int now) {
+    advance(now);
+    if (playing) finishedAt = now;
+    state = 0;
+  }
+
+  @override
+  (int, List<int>)? receive(
+    int command,
+    List<int> data,
+    int now,
+    int? sync, {
+    required bool broadcast,
+  }) {
+    if (broadcast) {
+      return command == 0x40 && data.length == 2
+          ? (
+              0x41,
+              [
+                ...bigEndian(group, 2),
+                ...bigEndian(uid, 4),
+                0,
+                0x30,
+                1,
+                0,
+                ...data,
+              ],
+            )
+          : null;
+    }
+    (int, List<int>) ack() => (0x50, [command, 0]);
+    (int, List<int>) refuse(int code) => (0x51, [command, code]);
+    switch (command) {
+      case 0x11:
+        return ack();
+      case 0x27:
+        return (0x28, [1, 0, 0, ...List.filled(20, 0), 0xff, 0xff, 0xff, 0xff]);
+      case 0x52:
+        final uidText = '0x${uid.toRadixString(16).toUpperCase()}';
+        return (
+          0x53,
+          [
+            for (final field in [
+              'audio-box',
+              'demo',
+              'simulated',
+              'simulated track=$track',
+              uidText,
+              uidText,
+              '0',
+              'USB',
+            ]) ...[field.length, ...ascii.encode(field)],
+          ],
+        );
+      case 0x79 when data.length == 2:
+        final wanted = readUnsigned(data, 0, 2);
+        if (!tracks.containsKey(wanted)) return refuse(3);
+        if (playing) return refuse(5);
+        track = wanted;
+        state = 0;
+        _position = 0;
+        return ack();
+      case 0x7a when data.length == 6:
+        final wanted = readUnsigned(data, 0, 2);
+        final from = readUnsigned(data, 2, 4);
+        if (from >= (tracks[wanted] ?? 0)) return refuse(3);
+        track = wanted;
+        zero = now - from;
+        _position = from;
+        state = 1;
+        return ack();
+      case 0x7b:
+        stop(now);
+        return ack();
+      case 0x7c:
+        return (
+          0x7d,
+          [
+            ...bigEndian(track, 2),
+            ...bigEndian(_position, 4),
+            state,
+            0xff,
+            ...bigEndian(tracks[track] ?? 0, 4),
+          ],
+        );
+      case 0x7f:
+        return (0x7f, data);
+      default:
+        return refuse(3);
+    }
+  }
+}
+
 /// One simulated field module.
-class DemoModule {
+class DemoModule implements DemoNode {
   DemoModule({
     required this.uid,
     required this.group,
@@ -299,13 +452,17 @@ class DemoModule {
     this.shortCues = const {},
   });
 
+  @override
   int uid;
+  @override
   int group;
   final int cueCount;
   final int batteryMv;
+  @override
   final int rssi;
 
   /// The module that passes this one's messages on, if any.
+  @override
   final int? relay;
   final Set<int> openCues, shortCues;
 
@@ -321,9 +478,42 @@ class DemoModule {
   int? _scriptZero;
   int _nextEvent = 0;
 
+  /// The audio box and track this script follows, and how much later than
+  /// the music its cues fire; null for a timed script.
+  ({int uid, int track, int delayMs})? _music;
+
+  bool get _running => _scriptZero != null || _music != null;
+
+  void _halt() {
+    _scriptZero = null;
+    _music = null;
+  }
+
   void disarm() {
     armed = false;
-    _scriptZero = null;
+    _halt();
+  }
+
+  /// Keeps to the music the way field modules do: cues well overdue when it
+  /// is first heard are skipped, and the script stops when the music does.
+  void follow(DemoAudioBox box, int now) {
+    final music = _music;
+    if (music == null || music.uid != box.uid || music.track != box.track) {
+      return;
+    }
+    if (box.playing) {
+      if (_scriptZero == null) {
+        final zero = _scriptZero = box.zero + music.delayMs;
+        while (_nextEvent < _events.length &&
+            zero + _events[_nextEvent].$1 < box.zero - 100) {
+          _nextEvent++;
+        }
+      }
+      _advance(now);
+    } else if (_scriptZero != null) {
+      _advance(box.finishedAt);
+      _halt();
+    }
   }
 
   void _fire(BigInt mask, int at) {
@@ -342,7 +532,7 @@ class DemoModule {
       final (time, mask) = _events[_nextEvent++];
       _fire(mask, zero + time);
     }
-    if (_nextEvent >= _events.length) _scriptZero = null;
+    if (_nextEvent >= _events.length && _music == null) _scriptZero = null;
   }
 
   static List<int> _mask8(BigInt mask) => [
@@ -354,6 +544,7 @@ class DemoModule {
     (value, byte) => (value << 8) | BigInt.from(byte),
   );
 
+  @override
   (int, List<int>)? receive(
     int command,
     List<int> data,
@@ -361,7 +552,7 @@ class DemoModule {
     int? sync, {
     required bool broadcast,
   }) {
-    _advance(now);
+    if (_music == null) _advance(now);
     (int, List<int>) ack([int code = 0]) => (0x50, [command, code]);
     (int, List<int>) refuse(int code) => (0x51, [command, code]);
 
@@ -383,7 +574,7 @@ class DemoModule {
         case 0x11:
           disarm();
         case 0x73:
-          _scriptZero = null;
+          _halt();
       }
       return null;
     }
@@ -434,7 +625,7 @@ class DemoModule {
           0x28,
           [
             1,
-            (armed ? 0x09 : 0) | (_scriptZero != null ? 0x02 : 0),
+            (armed ? 0x09 : 0) | (_running ? 0x02 : 0),
             cueCount,
             ..._mask8(armed && age < _pulseMs ? _lastMask : BigInt.zero),
             ..._mask8(_lastMask),
@@ -473,7 +664,7 @@ class DemoModule {
               _scriptId == 0
                   ? 'none'
                   : 'id=$id entries=${_events.length} '
-                        'run=${_scriptZero == null ? 0 : 1}',
+                        'run=${_running ? 1 : 0}',
               uidText,
               uidText,
               '$batteryMv',
@@ -488,7 +679,7 @@ class DemoModule {
         return ack();
       case 0x70 when data.length == 2:
         if (armed) return refuse(1);
-        _scriptZero = null;
+        _halt();
         _scriptId = readUnsigned(data, 0, 2);
         _events.clear();
         return ack();
@@ -502,8 +693,20 @@ class DemoModule {
           ));
         }
         return ack();
+      case 0x72 when data.length == 18:
+        if (!armed || readUnsigned(data, 0, 2) != _scriptId) return refuse(1);
+        final delay = readUnsigned(data, 2, 2);
+        _halt();
+        _nextEvent = 0;
+        _music = (
+          uid: readUnsigned(data, 12, 4),
+          track: readUnsigned(data, 16, 2),
+          delayMs: delay >= 0x8000 ? delay - 0x10000 : delay,
+        );
+        return ack(6); // Accepted, waiting for the music.
       case 0x72 when data.length == 12:
         if (!armed || readUnsigned(data, 0, 2) != _scriptId) return refuse(1);
+        _music = null;
         final offset = readUnsigned(data, 4, 4);
         final begin = sync == null
             ? now + readUnsigned(data, 2, 2)
@@ -513,7 +716,7 @@ class DemoModule {
         if (_nextEvent < 0) _nextEvent = _events.length;
         return ack();
       case 0x73:
-        _scriptZero = null;
+        _halt();
         return ack();
       case 0x76 when data.length == 6:
         if (!armed) return refuse(1);

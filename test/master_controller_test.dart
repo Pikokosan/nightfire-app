@@ -49,6 +49,8 @@ class MasterRadio implements RadioTransport {
   int chaseAck = 6;
   // The audio box's AUDIO_STATUS reply; null = no reply.
   List<int>? boxStatus;
+  // The box reports boxStatus while it plays, and stopped at 0 otherwise.
+  bool boxPlaying = false;
   Completer<void>? transmitGate;
   List<int> fixedMask(BigInt value) => List.generate(
     8,
@@ -131,7 +133,15 @@ class MasterRadio implements RadioTransport {
         ...text,
       ]);
     } else if (packet.command == 0x7c) {
-      if (boxStatus != null) reply(packet.target!, 0x7d, boxStatus!);
+      if (boxStatus case final status?) {
+        reply(
+          packet.target!,
+          0x7d,
+          boxPlaying
+              ? status
+              : [...status.sublist(0, 2), 0, 0, 0, 0, 0, ...status.sublist(7)],
+        );
+      }
     } else if (packet.command == 0x27) {
       final target = packet.target!;
       if (dropStatusReplies > 0) {
@@ -153,6 +163,8 @@ class MasterRadio implements RadioTransport {
         ...bigEndian(scriptIds[target] ?? 0xffff, 2),
       ]);
     } else if (packet.command != 0x76) {
+      if (packet.command == 0x7a) boxPlaying = true;
+      if (packet.command == 0x7b) boxPlaying = false;
       if (packet.command == 0x70) {
         scriptIds[packet.target!] = readUnsigned(packet.data, 0, 2);
         scriptCounts[packet.target!] = 0;
@@ -814,7 +826,7 @@ void main() {
 
   group('show following an audio box', () {
     const box = 0xa0d10b0c;
-    const track = 7;
+    const track = 7, file = '007.wav';
     List<int> status(int state, [int position = 1000]) => [
       ...bigEndian(track, 2),
       ...bigEndian(position, 4),
@@ -828,7 +840,9 @@ void main() {
         ..infoApp = 'field-module'
         ..infoFirmware = '0.3.3'
         ..boxStatus = status(1);
-      session.master.audioStatusEvery = 1;
+      session.master
+        ..audioStatusEvery = 1
+        ..audioSettle = const Duration(milliseconds: 20);
     });
 
     Future<void> ready() async {
@@ -848,7 +862,7 @@ void main() {
 
     Future<bool> start({int offset = 0}) => session.master.startChase(
       boxUid: box,
-      trackId: track,
+      file: file,
       audioOffsetMs: offset,
     );
 
@@ -881,6 +895,83 @@ void main() {
       expect(radio.packets.where((p) => p.command == 0x74), isNotEmpty);
       expect(session.master.elapsedMs, greaterThanOrEqualTo(1000));
       await session.master.emergencyStop();
+    });
+
+    test('a box still playing is stopped before any module listens', () async {
+      await ready();
+      radio.boxPlaying = true;
+      final before = radio.packets.length;
+      expect(await start(), isTrue, reason: session.master.status);
+      final sent = radio.packets
+          .skip(before)
+          .map((p) => p.command)
+          .where((c) => const [0x7b, 0x79, 0x72, 0x7a].contains(c));
+      expect(sent, [0x7b, 0x79, 0x72, 0x7a]);
+      await session.master.emergencyStop();
+    });
+
+    test('a track the box lacks is refused before any module starts', () async {
+      await ready();
+      radio.reject = 0x79;
+      expect(await start(), isFalse);
+      expect(session.master.lastError, contains('could not load 007.wav'));
+      expect(radio.packets.where((p) => p.command == 0x72), isEmpty);
+      expect(session.master.armed, {uid});
+    });
+
+    test('a silent box is refused before any module starts', () async {
+      await ready();
+      radio.boxStatus = null;
+      expect(await start(), isFalse);
+      expect(session.master.lastError, contains('did not answer'));
+      expect(radio.packets.where((p) => p.command == 0x72), isEmpty);
+      expect(session.master.running, isFalse);
+    }, timeout: const Timeout(Duration(seconds: 40)));
+
+    test('checking a track reads its length and plays nothing', () async {
+      radio.boxStatus = [...status(1), ...bigEndian(90000, 4)];
+      expect(await session.master.checkFile(box, file), isTrue);
+      expect(session.master.readyTrack, (
+        uid: box,
+        track: track,
+        lengthMs: 90000,
+      ));
+      expect(radio.packets.where((p) => p.command == 0x7a), isEmpty);
+    });
+
+    test('a sound check plays the track and tells modules nothing', () async {
+      expect(await session.master.startSoundCheck(box, file), isTrue);
+      expect(session.master.soundCheck, (uid: box, track: track, file: file));
+      expect(session.master.soundCheckMs, greaterThanOrEqualTo(1000));
+      expect(radio.packets.every((p) => p.target == box), isTrue);
+      expect(await session.master.stopSoundCheck(), isTrue);
+      expect(session.master.soundCheck, isNull);
+      expect(radio.boxPlaying, isFalse);
+    });
+
+    test('a sound check notices the end of the track', () async {
+      expect(await session.master.startSoundCheck(box, file), isTrue);
+      radio.boxStatus = status(3, 2500);
+      await waitUntil(() => session.master.soundCheck == null);
+      expect(session.master.soundCheck, isNull);
+      expect(session.master.status, contains('Sound check finished'));
+    });
+
+    test('a sound check is refused while anything is armed', () async {
+      await ready();
+      expect(await session.master.startSoundCheck(box, file), isFalse);
+      expect(session.master.lastError, contains('Disarm every module'));
+      expect(radio.packets.where((p) => p.command == 0x7a), isEmpty);
+    });
+
+    test('STOP also stops a sound check', () async {
+      expect(await session.master.startSoundCheck(box, file), isTrue);
+      await session.master.emergencyStop();
+      expect(
+        radio.packets.where((p) => p.command == 0x7b && p.target == box),
+        isNotEmpty,
+      );
+      expect(session.master.soundCheck, isNull);
     });
 
     test('old module firmware is refused before anything is sent', () async {
@@ -971,7 +1062,7 @@ void main() {
       await waitUntil(
         () => !session.master.running && !session.master.stopping,
       );
-      expect(session.master.status, contains('Audio box stopped the track'));
+      expect(session.master.status, contains('Audio box stopped the music'));
       expect(session.master.armed, isEmpty);
     });
 
@@ -982,7 +1073,7 @@ void main() {
       await waitUntil(
         () => !session.master.running && !session.master.stopping,
       );
-      expect(session.master.status, contains('another track'));
+      expect(session.master.status, contains('another file'));
     });
 
     test('stop halts the modules, then the music; modules stay armed', () async {

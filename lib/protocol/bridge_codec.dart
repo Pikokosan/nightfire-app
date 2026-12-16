@@ -259,6 +259,7 @@ bool bridgeSupportsChase(String? firmware) {
 /// Module firmware that follows an audio box: field-module 0.3.3+ and
 /// nrf-dummy 0.2.3+. `app` and `firmware` are the module's INFO fields.
 bool moduleSupportsChase(String? app, String? firmware) {
+  if (app == 'demo-module') return true; // Only demo mode's own modules.
   final minimum = switch (app) {
     'field-module' => [0, 3, 3],
     'nrf-dummy' => [0, 2, 3],

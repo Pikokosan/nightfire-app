@@ -338,6 +338,9 @@ off by default and saved on this device. While it is on:
   you still press Arm on Fire or Scripts.
 - **Scripts > Load demo show** loads an 18-second show for both modules. Send it while
   the key is on SAFE, then turn the key to ARM and press Start.
+- A simulated audio box lets you try **Show audio** (see
+  [docs/script_workspace.md](docs/script_workspace.md)). It makes no sound. `001.wav`
+  fits the demo show and `002.wav` is too short for it.
 - A cue hold time changed in the demo is not saved for real modules. Other settings are
   shared with normal use.
 
@@ -355,7 +358,8 @@ faults and STOP. A connection where nothing was armed, sent or fired is not kept
   everything up to that point.
 - **Script cues** are listed from each module's own fire count, which the app already
   reads when a run is paused, finished or disarmed. The log sends nothing extra. Times are
-  the scheduled ones. Until that count is read, the cues of a running script don't show.
+  the scheduled ones, except in a show with music, where they are when the count was
+  read. Until that count is read, the cues of a running script don't show.
 - **Not fired: cues … Treat as live** lists what was left when a run ended early. If the
   count can't settle it (manual fire after a script, or the radio was lost), the log says
   that instead.

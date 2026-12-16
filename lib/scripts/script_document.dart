@@ -1,4 +1,5 @@
 import '../controller/field_module.dart';
+import 'show_audio.dart';
 
 class ScriptFinding {
   const ScriptFinding(
@@ -28,6 +29,11 @@ class ScriptEvent {
   );
   final int line, timeMs, channel, cue;
   final String time, description;
+
+  /// "1:05.0".
+  static String clock(int ms) =>
+      '${ms ~/ 60000}:'
+      '${(ms % 60000 / 1000).toStringAsFixed(1).padLeft(4, '0')}';
 }
 
 class ScriptDocument {
@@ -36,13 +42,40 @@ class ScriptDocument {
     this.name,
     this.events,
     this.findings,
-    this.auxiliaryCount,
-  );
+    this.auxiliaryCount, {
+    this.audioFile,
+    this.cueDelay,
+  }) {
+    final file = audioFile, delay = cueDelay;
+    audio = ShowAudio(
+      // On even if the name is no use, so Start can't run it without music.
+      on: file != null,
+      file: file == null ? null : ShowAudio.fileNamed(file),
+      delayMs: delay == null ? 0 : ShowAudio.parseDelay(delay),
+    );
+  }
   static const maxBytes = 1024 * 1024;
   final String filename, name;
   final List<ScriptEvent> events;
   final List<ScriptFinding> findings;
   final int auxiliaryCount;
+
+  /// The music named in the file, such as 007.wav.
+  final String? audioFile;
+
+  /// The cue delay in the file, in ms.
+  final String? cueDelay;
+
+  /// Starts from [audioFile] and [cueDelay]; changed in the app.
+  late ShowAudio audio;
+
+  /// [audio] for a file just loaded: what the file says, and [kept] for what
+  /// it leaves out.
+  ShowAudio audioKeeping(ShowAudio kept) => kept.copyWith(
+    on: audioFile == null ? null : true,
+    file: audioFile == null ? null : () => audio.file,
+    delayMs: cueDelay == null ? null : () => audio.delayMs,
+  );
   late final Set<(int, int)> _assignedCues = {
     for (final event in events) (event.channel, event.cue),
   };
@@ -55,6 +88,7 @@ class ScriptDocument {
     final findings = <ScriptFinding>[];
     final events = <ScriptEvent>[];
     var name = filename;
+    String? audioFile, cueDelay;
     var auxiliary = 0;
     var eventHeader = false;
     var ended = false;
@@ -102,6 +136,30 @@ class ScriptDocument {
         final index = triggerHeader.indexOf('#Script Name');
         if (index >= 0 && index < cells.length && cells[index].isNotEmpty) {
           name = cells[index];
+        }
+        // COBRA's own column for its audio box.
+        audioFile = _field(triggerHeader, cells, '#audiobox filename');
+        if (audioFile != null) {
+          if (ShowAudio.fileNamed(audioFile) == null) {
+            findings.add(
+              ScriptFinding(
+                'The audio box can\'t play "$audioFile", only .wav files.',
+                line: line,
+                error: false,
+              ),
+            );
+          }
+        }
+        cueDelay = _field(triggerHeader, cells, '#cue delay');
+        if (cueDelay != null && ShowAudio.parseDelay(cueDelay) == null) {
+          findings.add(
+            ScriptFinding(
+              'Cue delay "$cueDelay" must be whole milliseconds, '
+              '-${ShowAudio.maxDelayMs} to ${ShowAudio.maxDelayMs}.',
+              line: line,
+              error: false,
+            ),
+          );
         }
         triggerHeader = null;
         continue;
@@ -178,7 +236,23 @@ class ScriptDocument {
         ),
       );
     }
-    return ScriptDocument(filename, name, events, findings, auxiliary);
+    return ScriptDocument(
+      filename,
+      name,
+      events,
+      findings,
+      auxiliary,
+      audioFile: audioFile,
+      cueDelay: cueDelay,
+    );
+  }
+
+  /// The value under [name] in the trigger block, or null if there is none.
+  static String? _field(List<String> header, List<String> row, String name) {
+    final index = header.indexWhere((cell) => cell.toLowerCase() == name);
+    return index < 0 || index >= row.length || row[index].isEmpty
+        ? null
+        : row[index];
   }
 
   static int? parseTime(String text) {

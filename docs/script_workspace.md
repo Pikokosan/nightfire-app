@@ -130,6 +130,7 @@ shows the same verdict above the script runner; tap it to open the list.
 | Radio | Not connected, firmware that can't run a show, missed heartbeat | |
 | Arm switch | Key lockout, unreadable key, command module fault, unconfirmed STOP | Key on ARM, or the last arm/fire/script operation failed |
 | Script | None loaded, errors, no cues, auxiliary/DMX rows | |
+| Audio (only with Show audio on) | No audio box, audio file not checked or not on the box, no valid cue delay, radio or module firmware that can't follow music, cues before the music starts or after it ends | A box with no player fitted, weak signal, or the last message was not delivered |
 | Modules | A group with no module, or more than one; a module that failed its last check or reports an output fault | |
 | Batteries | 20% or less | 50% or less, no reading, or read over 10 minutes ago |
 | Signal | | Below -85 dBm, no reading, or the last message was not delivered |
@@ -137,10 +138,47 @@ shows the same verdict above the script runner; tap it to open the list.
 | Script on modules | Not sent, changed since, or a module reports a different script | |
 
 **Run checks** scans the modules and reads their continuity, the same as **Check
-connected modules**. It does not send the script. Tap a problem to open its
+connected modules**. With Show audio on it also asks the audio box for the file,
+which stops anything the box is playing. It does not send the script. Tap a problem to open its
 module. The checklist only informs: it sends no arm, fire or upload command, and
 a NO-GO does not stop you arming from Scripts or Fire. GO does not replace your
 own site and safety checks. The limits are in `lib/controller/show_checklist.dart`.
+
+## Show audio
+
+With **Show audio** on, the show follows music on the audio box instead of the
+app's clock, so the cues keep time with the music. The modules follow the box
+directly; the app starts and stops the show and shows where the music is.
+
+1. Turn on **Show audio** on the Scripts page.
+2. Enter the **audio file**'s name on the box's SD card, such as `Finale.wav`.
+   Names other than `001.wav` to `999.wav` need audio-player 0.3.0 or later. The player
+   reads the card's names when it starts, so restart it after adding files.
+3. **Check file** asks the box whether it has the file and how long it is.
+4. **Sound check** plays the file on its own. Modules ignore the box unless a show
+   was started that follows it, and a sound check is refused while anything is armed.
+5. Set the **cue delay** in milliseconds if the cues and the music are apart for the
+   audience. Type it, or use − and + for 10 ms at a time. Positive fires every cue later, negative earlier. Sound takes about
+   3 ms per metre to reach the crowd.
+6. Send the script, arm, then **Start with music**.
+
+- A script can name its music and cue delay, so only the sound check is left to do:
+  see [Music](show_script_format.md#music). The app asks the box for the file as soon
+  as the radio is connected and the box has been found. Nothing plays.
+- The settings are kept with the saved show, also when the script is loaded again.
+- Start first makes sure the box is stopped and has the file, before any module is
+  told to start. Anything missing stops it there. It never runs the show without the
+  music instead; turn Show audio off for that.
+- The show can be stopped but not paused, and it can't start part-way through.
+- If the music stops, or the box goes quiet, the modules stop by themselves within
+  1.5 seconds and the app sends STOP and DISARM.
+- The show is over when the music ends. Modules stop there, so cues due later don't
+  fire; they are counted on the Scripts page and in the show log.
+- If the app or radio is closed during a sound check, the box plays on to the end of
+  the file. **Check file** stops it.
+
+Needs radio firmware usb-master-0.4.7 and field modules on 0.3.3 or later. Demo mode
+has a simulated audio box with two silent files, `001.wav` and `002.wav`.
 
 ## Format
 

@@ -87,6 +87,9 @@ List<int> scriptStartChase(
 }
 
 /// Audio box commands. None of them can fire anything.
+List<int> audioLoad(int boxUid, int trackId) =>
+    masterUnique(boxUid, 0x79, bigEndian(trackId, 2));
+
 List<int> audioPlay(int boxUid, int trackId, [int fromMs = 0]) =>
     masterUnique(boxUid, 0x7a, [
       ...bigEndian(trackId, 2),

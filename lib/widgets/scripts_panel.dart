@@ -8,9 +8,11 @@ import '../controller/field_module.dart';
 import '../demo/demo_mode.dart';
 import '../scripts/saved_shows.dart';
 import '../scripts/script_document.dart';
+import '../scripts/show_audio.dart';
 import 'checklist_panel.dart';
 import 'saved_shows_list.dart';
 import 'script_timeline.dart';
+import 'show_audio_card.dart';
 import 'simulated_upload_panel.dart';
 import 'script_runner_panel.dart';
 
@@ -126,6 +128,15 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
         } else {
           saved?.setOpen(copy);
         }
+        if (saved != null && show != null) {
+          final kept = saved.audioOf(show);
+          if (picked) {
+            document.audio = document.audioKeeping(kept ?? const ShowAudio());
+            saved.setAudio(show, document.audio);
+          } else if (kept != null) {
+            document.audio = kept;
+          }
+        }
         setState(() {
           _script = document;
           _saved = show;
@@ -146,6 +157,12 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  void _setAudio(ScriptDocument script, ShowAudio audio) {
+    setState(() => script.audio = audio);
+    if (_saved case final show?) widget.savedShows?.setAudio(show, audio);
+    widget.onScriptChanged?.call(script);
   }
 
   Future<void> _check() async {
@@ -290,6 +307,13 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
             script: script,
             onOpen: widget.onOpenChecklist!,
           ),
+        if (script != null && script.events.isNotEmpty)
+          ShowAudioCard(
+            key: ValueKey((script, session)),
+            session: session,
+            script: script,
+            onChanged: (audio) => _setAudio(script, audio),
+          ),
         ScriptRunnerPanel(session: session, script: script),
         ExpansionTile(
           key: const PageStorageKey('script-help'),
@@ -304,7 +328,7 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
             ),
             SizedBox(height: 8),
             Text(
-              'Load a CSV, send it to the modules, arm, then Start. Pause stops every module and resumes after the last cue that fired. STOP ALL & DISARM ends the run and disarms everything.',
+              'Load a CSV, send it to the modules, arm, then Start. Pause stops every module and resumes after the last cue that fired. STOP ALL & DISARM ends the run and disarms everything. A show that follows the music can be stopped but not paused.',
               style: TextStyle(color: Colors.amber),
             ),
           ],
