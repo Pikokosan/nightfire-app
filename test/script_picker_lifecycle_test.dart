@@ -118,6 +118,40 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('the screen stays on only while the radio is connected', (
+    tester,
+  ) async {
+    moveTo(tester, AppLifecycleState.resumed);
+    final radio = PickerRadio();
+    final held = <bool>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RadioPage(
+          transport: radio,
+          keepScreenOn: (on) async => held.add(on),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(held, isEmpty);
+    await tester.tap(find.text('Radio'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(held, [true]);
+    await tester.tap(find.text('Disconnect'));
+    await tester.pumpAndSettle();
+    expect(held, [true, false]);
+    // Closing the page while connected lets the screen time out again.
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(held, [true, false, true]);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    expect(held, [true, false, true, false]);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final resultBeforeResume in [true, false]) {
     for (final outcome in ['selected', 'cancelled', 'error']) {
       testWidgets(

@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 
 import '../controller/radio_session.dart';
 import '../controller/field_module.dart';
+import '../demo/demo_mode.dart';
 import '../scripts/script_document.dart';
+import 'checklist_panel.dart';
 import 'script_timeline.dart';
 import 'simulated_upload_panel.dart';
 import 'script_runner_panel.dart';
@@ -21,13 +23,14 @@ class ScriptsPanel extends StatefulWidget {
     required this.session,
     this.pickScript,
     this.onOpenRadio,
+    this.onOpenChecklist,
     this.onScriptChanged,
     this.onOpenModule,
     this.onPickingScriptChanged,
   });
   final RadioSession? session;
   final Future<ScriptSource?> Function()? pickScript;
-  final VoidCallback? onOpenRadio;
+  final VoidCallback? onOpenRadio, onOpenChecklist;
   final ValueChanged<ScriptDocument?>? onScriptChanged;
   final ValueChanged<ModuleFocus>? onOpenModule;
   final ValueChanged<bool>? onPickingScriptChanged;
@@ -62,18 +65,21 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
     return ScriptSource(file.name, utf8.decode(await file.readAsBytes()));
   }
 
-  Future<void> _load() async {
+  /// Loads [builtIn], or asks for a file.
+  Future<void> _load([ScriptSource? builtIn]) async {
     setState(() {
       _loading = true;
       _loadError = null;
     });
     try {
-      ScriptSource? source;
-      widget.onPickingScriptChanged?.call(true);
-      try {
-        source = await (widget.pickScript ?? _pick)();
-      } finally {
-        widget.onPickingScriptChanged?.call(false);
+      var source = builtIn;
+      if (source == null) {
+        widget.onPickingScriptChanged?.call(true);
+        try {
+          source = await (widget.pickScript ?? _pick)();
+        } finally {
+          widget.onPickingScriptChanged?.call(false);
+        }
       }
       if (!mounted || source == null) return;
       // Replace the whole document, including invalid imports; never retain an
@@ -164,6 +170,15 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
               icon: const Icon(Icons.file_open_outlined),
               label: const Text('Load script'),
             ),
+            if (session?.isDemo == true)
+              OutlinedButton.icon(
+                key: const ValueKey('load-demo-show'),
+                onPressed: busy
+                    ? null
+                    : () => _load(const ScriptSource(demoShowName, demoShow)),
+                icon: const Icon(Icons.auto_awesome_outlined),
+                label: const Text('Load demo show'),
+              ),
             OutlinedButton.icon(
               onPressed:
                   busy || script == null || session?.canQueryModules != true
@@ -212,6 +227,12 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
             ),
           ),
         const SizedBox(height: 12),
+        if (script != null && widget.onOpenChecklist != null)
+          ChecklistSummary(
+            session: session,
+            script: script,
+            onOpen: widget.onOpenChecklist!,
+          ),
         ScriptRunnerPanel(session: session, script: script),
         ExpansionTile(
           key: const PageStorageKey('script-help'),

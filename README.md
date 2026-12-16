@@ -233,6 +233,17 @@ should keep servicing USB.
 
 ### Android
 
+With the app running, plugging in the radio connects it, and so does starting
+the app with the radio already plugged in. **Settings > Command module > Connect
+when the radio is plugged in** turns this off (on by default). Only a board whose
+USB product name is "Nightfire Radio" is connected, and only when exactly one is
+attached. After **Disconnect**, the app stays disconnected until the radio is
+plugged in again. In the background it waits until the app is in front.
+
+The screen stays on while the radio is connected or USB is in use, because a
+screen timeout pauses the app and drops the radio. The power button and switching
+apps still do.
+
 The debug APK is `build/app/outputs/flutter-apk/app-debug.apk`. It is a development
 build for ARM64 Android devices, not a signed production release. Runner code for
 Apple platforms must be built on macOS using Xcode; desktop adapters remain future work.
@@ -310,6 +321,29 @@ overlay may need the feature declaration reapplied. Verify with
 
 The connected screen is saved as
 `dist/android/nightfire-tablet-usb-connected.png`.
+
+## Demo mode
+
+**Settings > Demo mode** runs the app on simulated modules, with no hardware. It is
+off by default and saved on this device. While it is on:
+
+- The real radio is never opened. Plugging one in does nothing, and Firmware and USB
+  install are unavailable. Turning demo mode on disconnects a connected radio, so the
+  switch is disabled until every real module is disarmed.
+- Two demo modules appear by themselves: group 1 with 24 connected cues, and group 2
+  with 8 cues, where cue 7 reads open and cue 8 shorted.
+- **The key at the top right arms and disarms the demo modules only.** Tap it or turn
+  it. SAFE also stops a running show. It stands in for the radio's physical ARM key,
+  but it also arms the modules. With real hardware, the key only allows arming, and
+  you still press Arm on Fire or Scripts.
+- **Scripts > Load demo show** loads an 18-second show for both modules. Send it while
+  the key is on SAFE, then turn the key to ARM and press Start.
+- A cue hold time changed in the demo is not saved for real modules. Other settings are
+  shared with normal use.
+
+The status bar reads DEMO MODE throughout. The simulation is in `lib/demo/`. It has no
+USB or platform code and speaks the radio's own protocol, so the app's normal arm, fire
+and script code runs against it.
 
 ## Radio setup
 

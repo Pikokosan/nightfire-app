@@ -1,9 +1,13 @@
 import 'dart:typed_data';
 
 class RadioDevice {
-  const RadioDevice(this.id, this.label);
+  const RadioDevice(this.id, this.label, {this.isRadio = false});
   final String id;
   final String label;
+
+  /// The board says it is the radio, not a field module or audio box. Always
+  /// false where the adapter cannot tell.
+  final bool isRadio;
 }
 
 abstract interface class RadioTransport {

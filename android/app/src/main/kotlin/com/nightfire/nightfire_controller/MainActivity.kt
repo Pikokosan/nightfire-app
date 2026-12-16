@@ -17,6 +17,7 @@ import android.hardware.usb.UsbRequest
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -31,6 +32,7 @@ class MainActivity : FlutterActivity() {
     private lateinit var usb: UsbManager
     private val permissionAction = "com.nightfire.nightfire_controller.USB_PERMISSION"
     private var sink: EventChannel.EventSink? = null
+    private var methods: MethodChannel? = null
     private var pending: MethodChannel.Result? = null
     private var pendingDevice: UsbDevice? = null
     @Volatile private var connection: UsbDeviceConnection? = null
@@ -50,6 +52,10 @@ class MainActivity : FlutterActivity() {
                 } else {
                     result.error("permission", "USB permission denied", null)
                 }
+            } else if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+                @Suppress("DEPRECATION")
+                val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                if (device != null && isRadio(device)) methods?.invokeMethod("radioAttached", null)
             } else if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 @Suppress("DEPRECATION")
                 val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
@@ -65,6 +71,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         usb = getSystemService(Context.USB_SERVICE) as UsbManager
         val filter = IntentFilter(permissionAction).apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -75,12 +82,13 @@ class MainActivity : FlutterActivity() {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink) { sink = events }
                 override fun onCancel(arguments: Any?) { sink = null }
             })
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.nightfire/usb")
-            .setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.nightfire/usb")
+        methods = channel
+        channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "devices" -> result.success(usb.deviceList.values.filter {
                         it.vendorId == 0x239a && it.productId == 0x00b3
-                    }.map { mapOf("id" to it.deviceName, "label" to "${it.productName ?: "Nightfire radio"} (${it.deviceName})") })
+                    }.map { mapOf("id" to it.deviceName, "radio" to isRadio(it), "label" to "${it.productName ?: "Nightfire radio"} (${it.deviceName})") })
                     "connect" -> {
                         if (pending != null) result.error("busy", "USB permission request pending", null)
                         else {
@@ -129,6 +137,12 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    // A screen timeout pauses the app, which drops the radio.
+                    "keepScreenOn" -> {
+                        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        if (call.arguments == true) window.addFlags(flag) else window.clearFlags(flag)
+                        result.success(null)
+                    }
                     "autoOpen" -> result.success(autoOpenEnabled())
                     "setAutoOpen" -> {
                         val enabled = call.arguments as? Boolean
@@ -147,6 +161,15 @@ class MainActivity : FlutterActivity() {
                 }
             }
     }
+
+    /**
+     * Field modules and the audio box share the radio's VID/PID; only the
+     * product name its image reports tells them apart (as in
+     * res/xml/nightfire_usb_device.xml).
+     */
+    private fun isRadio(device: UsbDevice) =
+        device.vendorId == 0x239a && device.productId == 0x00b3 &&
+            device.productName == "Nightfire Radio"
 
     /** The manifest's UsbAttachLauncher alias, which opens the app on attach. */
     private fun autoOpenComponent() =
@@ -277,6 +300,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        methods = null
         pending?.error("closed", "Activity closed", null)
         pending = null
         close()

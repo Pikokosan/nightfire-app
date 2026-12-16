@@ -5,12 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
 import 'controller/radio_session.dart';
+import 'demo/demo_mode.dart';
 import 'transport/native_usb_transport.dart';
 import 'transport/radio_transport.dart';
 import 'widgets/field_modules_panel.dart';
 import 'widgets/command_interface_panel.dart';
 import 'transport/emulator_relay_transport.dart';
+import 'widgets/checklist_panel.dart';
 import 'widgets/controller_navigation.dart';
+import 'widgets/demo_arm_key.dart';
 import 'widgets/scripts_panel.dart';
 import 'scripts/script_document.dart';
 import 'controller/field_module.dart';
@@ -23,18 +26,22 @@ import 'widgets/firmware_panel.dart';
 import 'widgets/settings_panel.dart';
 import 'settings/battery_settings.dart';
 
-/// Index of the Radio tab in [ControllerNavigation.destinations].
-const kRadioSection = 3;
+/// Indexes of these tabs in [ControllerNavigation.destinations].
+const kScriptsSection = 2;
+const kChecklistSection = 3;
+const kRadioSection = 4;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final batterySettings = await BatterySettings.load();
-  runApp(NightfireApp(batterySettings: batterySettings));
+  final demoMode = await DemoMode.load();
+  runApp(NightfireApp(batterySettings: batterySettings, demoMode: demoMode));
 }
 
 class NightfireApp extends StatelessWidget {
-  const NightfireApp({super.key, this.batterySettings});
+  const NightfireApp({super.key, this.batterySettings, this.demoMode = false});
   final BatterySettings? batterySettings;
+  final bool demoMode;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Nightfire',
@@ -45,7 +52,7 @@ class NightfireApp extends StatelessWidget {
       scaffoldBackgroundColor: const Color(0xff10151d),
       useMaterial3: true,
     ),
-    home: const RadioPage(),
+    home: RadioPage(demoMode: demoMode),
     builder: (context, child) => BatterySettingsScope(
       settings: batterySettings ?? BatterySettings(),
       child: child!,
@@ -59,6 +66,9 @@ class RadioPage extends StatefulWidget {
     this.transport,
     this.pickScript,
     this.releaseRadioWhenPaused,
+    this.keepScreenOn,
+    this.radioAttached,
+    this.demoMode = false,
   });
   final RadioTransport? transport;
   final Future<ScriptSource?> Function()? pickScript;
@@ -66,6 +76,17 @@ class RadioPage extends StatefulWidget {
   /// Disconnect when the app is paused. Defaults to Android, which may stop a
   /// backgrounded app; a minimised desktop window keeps the show connected.
   final bool? releaseRadioWhenPaused;
+
+  /// Holds the screen on (true) or lets it time out. Defaults to the Android
+  /// window flag; other platforms do nothing.
+  final Future<void> Function(bool on)? keepScreenOn;
+
+  /// Fires when the radio is plugged in. Defaults to Android's USB events;
+  /// without it the radio is never connected automatically.
+  final Stream<void>? radioAttached;
+
+  /// Start on the simulated modules; Settings changes it while running.
+  final bool demoMode;
   @override
   State<RadioPage> createState() => _RadioPageState();
 }
@@ -128,28 +149,162 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
     ),
   );
 
-  void _selectTransport(bool relay) {
+  /// Closes the current session, which disconnects its radio, and continues
+  /// on [next]. Pages are rebuilt, so nothing read or loaded with one radio
+  /// carries over to another.
+  void _useSession(RadioSession? next) {
     _session?.removeListener(_update);
     _session?.dispose();
-    _session = RadioSession(
-      relay ? EmulatorRelayTransport() : NativeUsbTransport(),
-    )..addListener(_update);
+    _session = next?..addListener(_update);
     setState(() {
-      _useRelay = relay;
+      _useRelay = false;
       _devices = [];
       _selected = null;
+      _loadedScript = null;
+      _moduleFocus = null;
+      _pickerConnection = null;
+      _scanError = null;
     });
+    _syncKeepScreenOn();
+  }
+
+  void _selectTransport(bool relay) {
+    _useSession(
+      RadioSession(relay ? EmulatorRelayTransport() : NativeUsbTransport()),
+    );
+    _useRelay = relay;
     unawaited(_scan());
+  }
+
+  /// The real radio's session, or null where USB isn't supported.
+  RadioSession? _realSession() =>
+      widget.transport != null || Platform.isAndroid || Platform.isWindows
+      ? RadioSession(widget.transport ?? NativeUsbTransport())
+      : null;
+
+  DemoSession? get _demo => switch (_session) {
+    final DemoSession demo => demo,
+    _ => null,
+  };
+
+  /// Demo mode drops the real radio, so it waits until nothing on it can be
+  /// armed. A demo can be left at any time.
+  bool get _canChangeDemo {
+    final session = _session;
+    if (session == null || session.isDemo) return true;
+    final master = session.master;
+    return !session.busy &&
+        !_autoConnecting &&
+        !master.stopping &&
+        !master.running &&
+        !master.paused &&
+        !master.stepping &&
+        master.armed.isEmpty &&
+        !(session.ready && master.interrupted);
+  }
+
+  void _setDemo(bool on) {
+    if (on == (_demo != null) || !_canChangeDemo) return;
+    unawaited(DemoMode.save(on));
+    if (on) {
+      _startDemo();
+      return;
+    }
+    _useSession(_realSession());
+    _findRadio();
+  }
+
+  void _startDemo() {
+    _autoConnectWanted = false;
+    final demo = DemoSession();
+    _useSession(demo);
+    unawaited(demo.start());
+  }
+
+  /// Connects the plugged-in radio where that is automatic, else lists it.
+  void _findRadio() {
+    if (_session == null) return;
+    if (_attachedReader == null) {
+      unawaited(_scan());
+    } else {
+      _autoConnectWanted = true;
+      unawaited(_autoConnect());
+    }
   }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.transport != null || Platform.isAndroid || Platform.isWindows) {
-      _session = RadioSession(widget.transport ?? NativeUsbTransport())
-        ..addListener(_update);
-      unawaited(_scan());
+    final attached =
+        widget.radioAttached ??
+        (widget.transport == null && Platform.isAndroid
+            ? NativeUsbTransport.radioAttached
+            : null);
+    _attachedReader = attached?.listen((_) {
+      // Android also opens the app for a plugged-in radio, which grants
+      // USB access. Let that land first so it need not ask again.
+      _attachedTimer?.cancel();
+      _attachedTimer = Timer(const Duration(milliseconds: 800), () {
+        if (_demo != null) return; // The demo leaves the real radio alone.
+        _autoConnectWanted = true;
+        unawaited(_autoConnect());
+      });
+    });
+    if (widget.demoMode) {
+      final demo = DemoSession()..addListener(_update);
+      _session = demo;
+      unawaited(demo.start());
+    } else {
+      _session = _realSession()?..addListener(_update);
+      _findRadio();
+    }
+  }
+
+  StreamSubscription<void>? _attachedReader;
+  Timer? _attachedTimer;
+
+  /// Set once per plug-in (and at app start), so a Disconnect by the operator
+  /// or a failed connection is left alone until the radio is plugged in again.
+  bool _autoConnectWanted = false;
+  bool _autoConnecting = false;
+
+  Future<void> _autoConnect() async {
+    final session = _session;
+    if (!_autoConnectWanted ||
+        _autoConnecting ||
+        session == null ||
+        session.isDemo) {
+      return;
+    }
+    // Retried from _update and on resume: a connection made in the background
+    // would be dropped again by the pause.
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (session.busy ||
+        session.master.stopping ||
+        _scanning ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
+      return;
+    }
+    _autoConnectWanted = false;
+    if (session.ready || _useRelay) return;
+    _autoConnecting = true;
+    try {
+      await session.preferencesLoaded;
+      await _scan();
+      if (!mounted ||
+          !identical(session, _session) ||
+          !session.autoConnect ||
+          session.ready ||
+          session.busy) {
+        return;
+      }
+      final radios = _devices.where((device) => device.isRadio).toList();
+      if (radios.length != 1) return; // With two, the operator chooses.
+      setState(() => _selected = radios.single.id);
+      await session.connect(radios.single.id);
+    } finally {
+      _autoConnecting = false;
     }
   }
 
@@ -165,6 +320,32 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {});
     _syncArmKeyDialog();
+    _syncKeepScreenOn();
+    if (_autoConnectWanted) unawaited(_autoConnect());
+  }
+
+  bool _screenHeldOn = false;
+
+  /// A screen timeout pauses the app and so drops the radio. Hold the screen
+  /// on while the radio is connected or USB is in use (such as a USB install).
+  void _syncKeepScreenOn({bool release = false}) {
+    final session = _session;
+    final hold =
+        !release &&
+        session != null &&
+        !session.isDemo &&
+        (session.ready || session.busy);
+    if (hold == _screenHeldOn) return;
+    final apply =
+        widget.keepScreenOn ??
+        (Platform.isAndroid ? NativeUsbTransport.keepScreenOn : null);
+    _screenHeldOn = hold;
+    if (apply == null) return;
+    unawaited(
+      apply(hold).catchError((Object error) {
+        debugPrint('Keep screen on ($hold) failed: $error');
+      }),
+    );
   }
 
   bool _armKeyDialogOpen = false;
@@ -195,8 +376,9 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
       _scanError = null;
     });
     try {
-      final devices = await _session!.transport.devices();
-      if (!mounted) return;
+      final session = _session!;
+      final devices = await session.transport.devices();
+      if (!mounted || !identical(session, _session)) return;
       setState(() {
         _devices = devices;
         _selected = devices.isEmpty ? null : devices.first.id;
@@ -205,6 +387,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
       if (mounted) setState(() => _scanError = '$error');
     } finally {
       if (mounted) setState(() => _scanning = false);
+      if (mounted && _autoConnectWanted) unawaited(_autoConnect());
     }
   }
 
@@ -213,7 +396,15 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && !_scriptPickerOpen) {
       if (_waitingForPickerResume) _finishPickerCycle();
     }
+    if (state == AppLifecycleState.resumed) unawaited(_autoConnect());
     if (state == AppLifecycleState.detached) _pickerConnection = null;
+    if (_demo case final demo?) {
+      // Nothing real is held, so a demo stays as it is in the background.
+      if (state == AppLifecycleState.resumed && !demo.ready && !demo.busy) {
+        unawaited(demo.start());
+      }
+      return;
+    }
     if (state == AppLifecycleState.detached ||
         ((widget.releaseRadioWhenPaused ?? Platform.isAndroid) &&
             state == AppLifecycleState.paused &&
@@ -225,6 +416,9 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _syncKeepScreenOn(release: true);
+    _attachedTimer?.cancel();
+    unawaited(_attachedReader?.cancel());
     _session?.removeListener(_update);
     _session?.dispose();
     super.dispose();
@@ -233,6 +427,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final session = _session;
+    final demo = _demo;
     final busy = session?.busy ?? false;
     final connectionPage = Center(
       child: ConstrainedBox(
@@ -249,7 +444,11 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
               style: Theme.of(context).textTheme.headlineLarge,
             ),
             const SizedBox(height: 8),
-            const Text('USB connection • Nightfire master controller'),
+            Text(
+              demo == null
+                  ? 'USB connection • Nightfire master controller'
+                  : 'Demo mode • simulated radio and modules',
+            ),
             const SizedBox(height: 16),
             if (session == null)
               const Card(
@@ -260,7 +459,33 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                   ),
                 ),
               )
-            else ...[
+            else if (demo != null) ...[
+              const Text(
+                'The real radio is not connected, and plugging one in does '
+                'nothing, until demo mode is turned off.',
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  FilledButton.icon(
+                    onPressed: busy ? null : _startDemo,
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Restart demo'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _setDemo(false),
+                    child: const Text('Turn off demo mode'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 20),
+              if (busy) const LinearProgressIndicator(),
+              const SizedBox(height: 12),
+              Text(session.status),
+              RadioMaintenance(session: session),
+            ] else ...[
               if (kDebugMode && Platform.isAndroid)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -370,7 +595,10 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
         ? const SystemArmStatus(SystemArmLevel.unknown, 'ARM STATE UNKNOWN')
         : SystemArmStatus.from(session);
     return Scaffold(
-      appBar: AppBar(title: const Text('NIGHTFIRE')),
+      appBar: AppBar(
+        title: const Text('NIGHTFIRE'),
+        actions: [if (demo != null) DemoArmKey(session: demo)],
+      ),
       body: SafeArea(
         child: Column(
           children: [
@@ -386,17 +614,24 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                     runSpacing: 8,
                     children: [
                       Text(
-                        session?.ready == true
+                        demo != null
+                            ? '● DEMO MODE'
+                            : session?.ready == true
                             ? '● Radio connected'
                             : '○ Radio offline',
                         style: TextStyle(
-                          color: session?.ready == true
+                          fontWeight: demo == null ? null : FontWeight.bold,
+                          color: demo != null
+                              ? Colors.amber
+                              : session?.ready == true
                               ? Colors.lightGreen
                               : Colors.blueGrey.shade200,
                         ),
                       ),
                       Text(
-                        armStatus.label,
+                        demo == null
+                            ? armStatus.label
+                            : 'DEMO ${armStatus.label}',
                         key: const ValueKey('system-arm-status'),
                         style: TextStyle(
                           color: _armColor(armStatus.level),
@@ -411,6 +646,13 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                     ],
                   ),
                   const SizedBox(height: 4),
+                  if (demo != null)
+                    const Text(
+                      'Simulated modules only. The key at the top right arms '
+                      'and disarms the demo modules, never real ones.',
+                      key: ValueKey('demo-note'),
+                      style: TextStyle(color: Colors.amber),
+                    ),
                   if (armStatus.error case final error?)
                     Text(
                       error,
@@ -420,7 +662,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                         fontWeight: FontWeight.w600,
                       ),
                     )
-                  else
+                  else if (demo == null)
                     Text(
                       session?.master.supported == true
                           ? 'Arm acknowledgements apply to this USB session. STOP / DISARM ALL is available in Fire and Scripts.'
@@ -431,6 +673,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
             ),
             Expanded(
               child: ControllerNavigation(
+                key: ObjectKey(session),
                 selectedIndex: _section,
                 onSelected: (index) => setState(() => _section = index),
                 pages: [
@@ -496,8 +739,24 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                       onPickingScriptChanged: _pickingScriptChanged,
                       onOpenRadio: () =>
                           setState(() => _section = kRadioSection),
+                      onOpenChecklist: () =>
+                          setState(() => _section = kChecklistSection),
                       onScriptChanged: (script) =>
                           setState(() => _loadedScript = script),
+                      onOpenModule: (focus) => setState(() {
+                        _moduleFocus = focus;
+                        _section = 0;
+                      }),
+                    ),
+                  ]),
+                  _page('checklist', [
+                    ChecklistPanel(
+                      session: session,
+                      script: _loadedScript,
+                      onOpenRadio: () =>
+                          setState(() => _section = kRadioSection),
+                      onOpenScripts: () =>
+                          setState(() => _section = kScriptsSection),
                       onOpenModule: (focus) => setState(() {
                         _moduleFocus = focus;
                         _section = 0;
@@ -532,7 +791,12 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                     const SizedBox(height: 8),
                     const Text('Update the radio bridge and field modules'),
                     const SizedBox(height: 16),
-                    if (session != null)
+                    if (demo != null)
+                      const Text(
+                        'Firmware updates and USB install are not available '
+                        'in demo mode. Turn it off in Settings to use them.',
+                      )
+                    else if (session != null)
                       FirmwarePanel(
                         session: session,
                         onPickingFile: _pickingScriptChanged,
@@ -549,7 +813,11 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                     const SizedBox(height: 8),
                     const Text('Saved on this device'),
                     const SizedBox(height: 16),
-                    SettingsPanel(session: session),
+                    SettingsPanel(
+                      session: session,
+                      demoMode: demo != null,
+                      onDemoModeChanged: _canChangeDemo ? _setDemo : null,
+                    ),
                   ]),
                 ],
               ),

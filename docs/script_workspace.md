@@ -99,7 +99,39 @@ An orange **Not in script** count follows **Short** in both overall and module
 summaries. It counts only connected cues absent from the loaded script, displays
 zero when none are unused, and disappears when the script is unloaded.
 
+## Pre-show checklist
+
+The **Checks** tab gives one verdict for the loaded script. The Scripts page
+shows the same verdict above the script runner; tap it to open the list.
+
+| Verdict | Meaning |
+|---|---|
+| **GO** | Every check passed. |
+| **GO WITH CAUTION** | Nothing blocks, but something is worth a look. |
+| **NO-GO** | At least one check has not passed. |
+| **IN PROGRESS** | Modules are armed or a show is under way, so they can't be checked. |
+
+| Check | Blocks | Caution only |
+|---|---|---|
+| Radio | Not connected, firmware that can't run a show, missed heartbeat | |
+| Arm switch | Key lockout, unreadable key, command module fault, unconfirmed STOP | Key on ARM, or the last arm/fire/script operation failed |
+| Script | None loaded, errors, no cues, auxiliary/DMX rows | |
+| Modules | A group with no module, or more than one; a module that failed its last check or reports an output fault | |
+| Batteries | 20% or less | 50% or less, no reading, or read over 10 minutes ago |
+| Signal | | Below -85 dBm, no reading, or the last message was not delivered |
+| Continuity | Any script cue not reading Connected, or read over 10 minutes ago | Connected cues the script doesn't use |
+| Script on modules | Not sent, changed since, or a module reports a different script | |
+
+**Run checks** scans the modules and reads their continuity, the same as **Check
+connected modules**. It does not send the script. Tap a problem to open its
+module. The checklist only informs: it sends no arm, fire or upload command, and
+a NO-GO does not stop you arming from Scripts or Fire. GO does not replace your
+own site and safety checks. The limits are in `lib/controller/show_checklist.dart`.
+
 ## Format
+
+What every field means, with a ready-to-load example, is in
+[show_script_format.md](show_script_format.md).
 
 This follows `load_cobra_script` and `parse_script_time_ms` in `main/master_main.py`:
 script channel maps to module group, not module UID. Cues start at 1.

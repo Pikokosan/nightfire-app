@@ -59,7 +59,15 @@ class FieldModule {
           ? null
           : (hops == 0 ? 'Direct' : '$hops hop${hops == 1 ? '' : 's'}'),
   };
-  Map<String, String> info = {};
+  Map<String, String> _info = {};
+  Map<String, String> get info => _info;
+  set info(Map<String, String> value) {
+    _info = value;
+    infoAt = DateTime.now();
+  }
+
+  /// When [info] (battery, loaded script, firmware) was last read.
+  DateTime? infoAt;
   int? get scriptId {
     final match = RegExp(
       r'(?:^|\s)id=([0-9a-f]{4})(?=\s|$)',

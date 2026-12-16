@@ -169,6 +169,7 @@ void main() {
                 ),
                 const Text('Manual fire workspace'),
                 const Text('Script workspace'),
+                const Text('Checklist page'),
                 const Text('Radio settings'),
                 const Text('Interface settings'),
                 const Text('Firmware updates'),

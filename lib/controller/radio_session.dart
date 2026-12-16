@@ -23,6 +23,7 @@ class ModuleRejection extends StateError {
 class RadioSession extends ChangeNotifier {
   RadioSession(
     this.transport, {
+    this.isDemo = false,
     this.discoveryRounds = 4,
     this.discoveryInterval = const Duration(milliseconds: 900),
     this.moduleTimeout = const Duration(seconds: 4),
@@ -40,9 +41,15 @@ class RadioSession extends ChangeNotifier {
         notifyListeners();
       },
     );
-    unawaited(_loadPreferences());
+    preferencesLoaded = _loadPreferences();
   }
   final RadioTransport transport;
+
+  /// Runs on simulated modules (Settings > Demo mode), not a real radio.
+  final bool isDemo;
+
+  /// Completes once the settings saved on this device are in place.
+  late final Future<void> preferencesLoaded;
   late final MasterController master = MasterController(this);
   final int discoveryRounds;
   final Duration discoveryInterval;
@@ -145,6 +152,18 @@ class RadioSession extends ChangeNotifier {
     unawaited(_savePreferences());
   }
 
+  /// Connect by itself when the radio is plugged in (Android). Saved on this
+  /// device.
+  static const autoConnectKey = 'auto_connect_v1';
+  bool _autoConnect = true;
+  bool get autoConnect => _autoConnect;
+  set autoConnect(bool enabled) {
+    if (_autoConnect == enabled) return;
+    _autoConnect = enabled;
+    notifyListeners();
+    unawaited(_savePreferences());
+  }
+
   /// How long a fired cue output is held on, in ms. Saved on this device and
   /// sent to the field modules from Settings (field-module 0.3.1+, which
   /// save it themselves).
@@ -171,7 +190,12 @@ class RadioSession extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getBool(autoContinuityKey);
       final pulse = prefs.getInt(firePulseKey);
+      final connect = prefs.getBool(autoConnectKey);
       if (_disposed) return;
+      if (connect != null && connect != _autoConnect) {
+        _autoConnect = connect;
+        notifyListeners();
+      }
       if (saved != null && saved != _autoContinuity) {
         _autoContinuity = saved;
         notifyListeners();
@@ -192,7 +216,9 @@ class RadioSession extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(autoContinuityKey, _autoContinuity);
-      await prefs.setInt(firePulseKey, _firePulseMs);
+      // A hold time tried in the demo must not be what real modules get.
+      if (!isDemo) await prefs.setInt(firePulseKey, _firePulseMs);
+      await prefs.setBool(autoConnectKey, _autoConnect);
     } catch (_) {}
   }
 
@@ -822,6 +848,15 @@ class RadioSession extends ChangeNotifier {
   static const heartbeatReplyTimeout = Duration(milliseconds: 900);
   static const maxHeartbeatMisses = 2;
   int heartbeatMisses = 0;
+
+  /// Reads the command interface (ARM key) now instead of at the next
+  /// heartbeat.
+  Future<void> readInterfaceStatus() async {
+    while (_heartbeatInFlight) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await _heartbeat();
+  }
 
   Future<void> _heartbeat() async {
     if (_heartbeatInFlight || !ready || _disposed) return;

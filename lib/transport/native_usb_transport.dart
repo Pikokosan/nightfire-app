@@ -13,6 +13,22 @@ class NativeUsbTransport implements RadioTransport {
       .receiveBroadcastStream()
       .cast<Uint8List>();
 
+  static StreamController<void>? _attached;
+
+  /// Android only: fires when the radio (not a field module or audio box) is
+  /// plugged in while the app is running.
+  static Stream<void> get radioAttached {
+    final attached = _attached ??= StreamController<void>.broadcast();
+    _methods.setMethodCallHandler((call) async {
+      if (call.method == 'radioAttached') attached.add(null);
+    });
+    return attached.stream;
+  }
+
+  /// Android only: stops the screen timing out while the app is in front.
+  static Future<void> keepScreenOn(bool on) =>
+      _methods.invokeMethod<void>('keepScreenOn', on);
+
   @override
   Stream<Uint8List> get incoming => _incoming;
 
@@ -22,7 +38,11 @@ class NativeUsbTransport implements RadioTransport {
     return devices
         .map(
           (device) =>
-              RadioDevice(device['id'] as String, device['label'] as String),
+              RadioDevice(
+                device['id'] as String,
+                device['label'] as String,
+                isRadio: device['radio'] == true,
+              ),
         )
         .toList();
   }

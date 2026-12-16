@@ -14,12 +14,9 @@ class ControllerNavigation extends StatelessWidget {
 
   static const destinations = [
     ('Modules', Icons.grid_view_outlined, Icons.grid_view),
-    (
-      'Fire',
-      Icons.local_fire_department_outlined,
-      Icons.local_fire_department,
-    ),
+    ('Fire', Icons.local_fire_department_outlined, Icons.local_fire_department),
     ('Scripts', Icons.description_outlined, Icons.description),
+    ('Checks', Icons.checklist_outlined, Icons.checklist),
     ('Radio', Icons.usb_outlined, Icons.usb),
     (
       'Interface',
@@ -38,18 +35,26 @@ class ControllerNavigation extends StatelessWidget {
       if (constraints.maxWidth >= 900) {
         return Row(
           children: [
-            NavigationRail(
-              selectedIndex: selectedIndex,
-              onDestinationSelected: onSelected,
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                for (final (label, icon, selectedIcon) in destinations)
-                  NavigationRailDestination(
-                    icon: Icon(icon),
-                    selectedIcon: Icon(selectedIcon),
-                    label: Text(label),
+            // Scrolls when the window is too short for every destination.
+            SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: IntrinsicHeight(
+                  child: NavigationRail(
+                    selectedIndex: selectedIndex,
+                    onDestinationSelected: onSelected,
+                    labelType: NavigationRailLabelType.all,
+                    destinations: [
+                      for (final (label, icon, selectedIcon) in destinations)
+                        NavigationRailDestination(
+                          icon: Icon(icon),
+                          selectedIcon: Icon(selectedIcon),
+                          label: Text(label),
+                        ),
+                    ],
                   ),
-              ],
+                ),
+              ),
             ),
             const VerticalDivider(width: 1),
             Expanded(child: content),
