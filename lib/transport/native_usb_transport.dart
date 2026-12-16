@@ -37,6 +37,13 @@ class NativeUsbTransport implements RadioTransport {
       }) ??
       false;
 
+  /// Android only: asks for a script and copies it to a file of our own, to
+  /// be deleted once read. Null if the user cancelled.
+  static Future<({String path, String name})?> openScript() async {
+    final file = await _methods.invokeMapMethod<String, String>('openScript');
+    return file == null ? null : (path: file['path']!, name: file['name']!);
+  }
+
   /// Android only: stops the screen timing out while the app is in front.
   static Future<void> keepScreenOn(bool on) =>
       _methods.invokeMethod<void>('keepScreenOn', on);

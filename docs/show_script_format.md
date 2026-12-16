@@ -1,12 +1,27 @@
 # Show script format
 
-A show script is a CSV file that says which cue fires when. Load it on the
+A show script is a text file that says which cue fires when. Load it on the
 app's **Scripts** page. It follows the COBRA script layout, so a COBRA export
 loads as it is.
 
-The example [`examples/bench_show.csv`](examples/bench_show.csv) is a 62-second
+The example [`examples/bench_show.nfs`](examples/bench_show.nfs) is a 62-second
 show for one field module (group 1, 24 cues). `test/example_script_test.dart`
 checks that it loads with no findings.
+
+## File types
+
+| File | Holds |
+|---|---|
+| `.nfs` | A show script, as described here |
+| `.csv` | The same thing under its older name. COBRA exports are `.csv` |
+| `.nfsc` | A package: a zip with one `.nfs` and the show's `.wav` music |
+
+The contents of `.nfs` and `.csv` are the same, so a file can be renamed either way. The
+Nightfire Script Editor writes all three.
+
+From a package the app reads only the script. The audio box plays the music from its own
+SD card, so it has to be copied there: open the package in the Script Editor and save the
+music, or rename it to `.zip` and take it out.
 
 ## The whole file
 

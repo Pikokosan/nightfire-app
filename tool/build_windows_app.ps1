@@ -40,7 +40,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Flutter tests failed." }
     }
     $Mode = if ($Release) { '--release' } else { '--debug' }
-    Invoke-Flutter --suppress-analytics build windows $Mode --no-pub
+    # Flutter can reuse an old cut-down icon font, leaving new buttons blank.
+    Invoke-Flutter --suppress-analytics build windows $Mode --no-pub --no-tree-shake-icons
     if ($LASTEXITCODE -ne 0) { throw "Windows build failed. Run 'flutter doctor' to check the Visual Studio C++ workload." }
     $Folder = if ($Release) { 'Release' } else { 'Debug' }
     Write-Output "Built build/windows/x64/runner/$Folder/nightfire_controller.exe"

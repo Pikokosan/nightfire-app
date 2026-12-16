@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +9,8 @@ import '../demo/demo_mode.dart';
 import '../scripts/saved_shows.dart';
 import '../scripts/script_document.dart';
 import '../scripts/show_audio.dart';
+import '../scripts/show_package.dart';
+import '../transport/native_usb_transport.dart';
 import 'checklist_panel.dart';
 import 'saved_shows_list.dart';
 import 'script_timeline.dart';
@@ -72,21 +74,26 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
   }
 
   Future<ScriptSource?> _pick() async {
+    if (Platform.isAndroid) {
+      final file = await NativeUsbTransport.openScript();
+      if (file == null) return null;
+      try {
+        return await _read(file.path, file.name);
+      } finally {
+        await File(file.path).delete();
+      }
+    }
     const type = XTypeGroup(
-      label: 'COBRA CSV scripts',
-      extensions: ['csv', 'txt'],
-      mimeTypes: ['text/csv', 'text/plain', 'application/vnd.ms-excel'],
-      uniformTypeIdentifiers: [
-        'public.comma-separated-values-text',
-        'public.plain-text',
-      ],
+      label: 'Show scripts',
+      extensions: ['nfs', 'nfsc', 'csv', 'txt'],
     );
     final file = await openFile(acceptedTypeGroups: [type]);
-    if (file == null) return null;
-    if (await file.length() > ScriptDocument.maxBytes) {
-      throw const FormatException('Script exceeds the 1 MiB limit.');
-    }
-    return ScriptSource(file.name, utf8.decode(await file.readAsBytes()));
+    return file == null ? null : _read(file.path, file.name);
+  }
+
+  static Future<ScriptSource> _read(String path, String name) async {
+    final script = await readScriptFile(path, name);
+    return ScriptSource(script.name, script.text);
   }
 
   /// Loads [builtIn] or a saved [copy], or asks for a file and keeps a copy
@@ -328,7 +335,7 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
             ),
             SizedBox(height: 8),
             Text(
-              'Load a CSV, send it to the modules, arm, then Start. Pause stops every module and resumes after the last cue that fired. STOP ALL & DISARM ends the run and disarms everything. A show that follows the music can be stopped but not paused.',
+              'Load a script, send it to the modules, arm, then Start. Pause stops every module and resumes after the last cue that fired. STOP ALL & DISARM ends the run and disarms everything. A show that follows the music can be stopped but not paused.',
               style: TextStyle(color: Colors.amber),
             ),
           ],
@@ -356,7 +363,7 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 24),
             child: Text(
-              'No script loaded. Choose a CSV file to view its events and hardware checks.',
+              'No script loaded. Choose a .nfs, .nfsc or .csv file to view its events and hardware checks.',
             ),
           ),
         if (script != null && report != null) ...[

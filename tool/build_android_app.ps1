@@ -56,7 +56,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Flutter tests failed." }
     }
     $Mode = if ($Release) { '--release' } else { '--debug' }
-    Invoke-Flutter --suppress-analytics build apk $Mode --no-pub --target-platform $TargetPlatform
+    # Flutter can reuse an old cut-down icon font, leaving new buttons blank.
+    Invoke-Flutter --suppress-analytics build apk $Mode --no-pub --no-tree-shake-icons --target-platform $TargetPlatform
     if ($LASTEXITCODE -ne 0) { throw "Android APK build failed." }
     $Name = if ($Release) { 'app-release.apk' } else { 'app-debug.apk' }
     Write-Output "Built build/app/outputs/flutter-apk/$Name"

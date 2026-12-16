@@ -3,12 +3,12 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nightfire_controller/scripts/script_document.dart';
 
-/// docs/examples/bench_show.csv is the example in docs/show_script_format.md.
+/// docs/examples/bench_show.nfs is the example in docs/show_script_format.md.
 /// It must keep loading cleanly with the app's parser.
 void main() {
   test('the example bench show parses with no findings', () {
-    final source = File('docs/examples/bench_show.csv').readAsStringSync();
-    final script = ScriptDocument.parse('bench_show.csv', source);
+    final source = File('docs/examples/bench_show.nfs').readAsStringSync();
+    final script = ScriptDocument.parse('bench_show.nfs', source);
 
     expect(script.findings.map((f) => f.text), isEmpty);
     expect(script.name, 'Bench show (24 cues)');

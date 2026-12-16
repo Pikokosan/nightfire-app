@@ -104,7 +104,7 @@ class DemoSession extends RadioSession {
 }
 
 /// A short show for the demo modules, so demo mode needs no script file.
-const demoShowName = 'demo_show.csv';
+const demoShowName = 'demo_show.nfs';
 const demoShow = '''
 #Trigger Channel,#Trigger Button,#Script Name
 1,1,Demo show

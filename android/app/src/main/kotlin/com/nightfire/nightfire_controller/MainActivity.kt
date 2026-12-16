@@ -23,6 +23,9 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import android.provider.OpenableColumns
+import android.net.Uri
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeoutException
@@ -42,6 +45,10 @@ class MainActivity : FlutterActivity() {
     private var registered = false
     private var saving: Pair<MethodChannel.Result, String>? = null
     private val saveRequest = 0x4e46
+
+    /** The openScript call waiting for the file picker. */
+    private var opening: MethodChannel.Result? = null
+    private val openRequest = 0x4e47
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -169,6 +176,25 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    "openScript" -> {
+                        if (opening != null) result.error("busy", "Already opening a file", null)
+                        else {
+                            opening = result
+                            try {
+                                // Android knows no type for .nfs and .nfsc, so all are shown.
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(
+                                    Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                        .addCategory(Intent.CATEGORY_OPENABLE)
+                                        .setType("*/*"),
+                                    openRequest,
+                                )
+                            } catch (error: Exception) {
+                                opening = null
+                                result.error("open", "No app can open files here", null)
+                            }
+                        }
+                    }
                     "autoOpen" -> result.success(autoOpenEnabled())
                     "setAutoOpen" -> {
                         val enabled = call.arguments as? Boolean
@@ -190,6 +216,10 @@ class MainActivity : FlutterActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == openRequest) {
+            opened(data?.data.takeIf { resultCode == Activity.RESULT_OK })
+            return
+        }
         if (requestCode != saveRequest) {
             @Suppress("DEPRECATION")
             super.onActivityResult(requestCode, resultCode, data)
@@ -211,6 +241,37 @@ class MainActivity : FlutterActivity() {
                 handler.post { result.error("save", error.message, null) }
             }
         }
+    }
+
+    /**
+     * Copies the picked file to the cache, as a package with music is too big
+     * to pass over in one piece. On its own thread: [worker] writes to the
+     * radio, and STOP must never wait for a copy.
+     */
+    private fun opened(file: Uri?) {
+        val result = opening ?: return
+        opening = null
+        if (file == null) {
+            result.success(null)
+            return
+        }
+        Thread {
+            try {
+                val copy = File(cacheDir, "opened-script")
+                val input = contentResolver.openInputStream(file) ?: error("Cannot open the file")
+                input.use { from -> copy.outputStream().use { from.copyTo(it) } }
+                val name = contentResolver
+                    .query(file, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                handler.post {
+                    result.success(
+                        mapOf("path" to copy.path, "name" to (name ?: file.lastPathSegment ?: "script")),
+                    )
+                }
+            } catch (error: Exception) {
+                handler.post { result.error("open", error.message, null) }
+            }
+        }.start()
     }
 
     /**
