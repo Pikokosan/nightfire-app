@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import '../controller/radio_session.dart';
 import '../controller/field_module.dart';
 import '../demo/demo_mode.dart';
+import '../scripts/saved_shows.dart';
 import '../scripts/script_document.dart';
 import 'checklist_panel.dart';
+import 'saved_shows_list.dart';
 import 'script_timeline.dart';
 import 'simulated_upload_panel.dart';
 import 'script_runner_panel.dart';
@@ -22,6 +24,7 @@ class ScriptsPanel extends StatefulWidget {
     super.key,
     required this.session,
     this.pickScript,
+    this.savedShows,
     this.onOpenRadio,
     this.onOpenChecklist,
     this.onScriptChanged,
@@ -30,6 +33,7 @@ class ScriptsPanel extends StatefulWidget {
   });
   final RadioSession? session;
   final Future<ScriptSource?> Function()? pickScript;
+  final SavedShows? savedShows;
   final VoidCallback? onOpenRadio, onOpenChecklist;
   final ValueChanged<ScriptDocument?>? onScriptChanged;
   final ValueChanged<ModuleFocus>? onOpenModule;
@@ -41,11 +45,29 @@ class ScriptsPanel extends StatefulWidget {
 
 class _ScriptsPanelState extends State<ScriptsPanel> {
   ScriptDocument? _script;
+
+  /// The saved copy [_script] came from or was saved to.
+  SavedShow? _saved;
+
+  /// [_script] was read from the saved copy, not from a file just now.
+  bool _fromCopy = false;
   String? _loadError;
   bool _loading = false;
   bool _checking = false;
   int _eventPage = 0;
   int _findingPage = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    final show = widget.savedShows?.takeReopened();
+    if (show == null) return;
+    _saved = show; // Keeps the list closed, out of the runner's way.
+    // The page that holds this one can't be told while it is building.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _load(copy: show);
+    });
+  }
 
   Future<ScriptSource?> _pick() async {
     const type = XTypeGroup(
@@ -65,14 +87,18 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
     return ScriptSource(file.name, utf8.decode(await file.readAsBytes()));
   }
 
-  /// Loads [builtIn], or asks for a file.
-  Future<void> _load([ScriptSource? builtIn]) async {
+  /// Loads [builtIn] or a saved [copy], or asks for a file and keeps a copy
+  /// of it.
+  Future<void> _load({ScriptSource? builtIn, SavedShow? copy}) async {
     setState(() {
       _loading = true;
       _loadError = null;
     });
     try {
-      var source = builtIn;
+      var source = copy == null
+          ? builtIn
+          : ScriptSource(copy.filename, copy.source);
+      final picked = source == null;
       if (source == null) {
         widget.onPickingScriptChanged?.call(true);
         try {
@@ -86,20 +112,34 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
       // earlier successful report under the name of a newly selected file.
       setState(() {
         _script = null;
+        _saved = null;
         _eventPage = 0;
         _findingPage = 0;
       });
       widget.onScriptChanged?.call(null);
       final document = ScriptDocument.parse(source.filename, source.text);
       if (mounted) {
-        setState(() => _script = document);
+        final saved = widget.savedShows;
+        var show = copy;
+        if (picked && document.events.isNotEmpty) {
+          show = saved?.save(source.filename, source.text, document);
+        } else {
+          saved?.setOpen(copy);
+        }
+        setState(() {
+          _script = document;
+          _saved = show;
+          _fromCopy = copy != null;
+        });
         widget.onScriptChanged?.call(document);
       }
     } catch (error) {
       if (mounted) {
         widget.onScriptChanged?.call(null);
+        widget.savedShows?.setOpen(null);
         setState(() {
           _script = null;
+          _saved = null;
           _loadError = '$error';
         });
       }
@@ -166,7 +206,7 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
           runSpacing: 8,
           children: [
             FilledButton.icon(
-              onPressed: busy ? null : _load,
+              onPressed: busy ? null : () => _load(),
               icon: const Icon(Icons.file_open_outlined),
               label: const Text('Load script'),
             ),
@@ -175,7 +215,9 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
                 key: const ValueKey('load-demo-show'),
                 onPressed: busy
                     ? null
-                    : () => _load(const ScriptSource(demoShowName, demoShow)),
+                    : () => _load(
+                        builtIn: const ScriptSource(demoShowName, demoShow),
+                      ),
                 icon: const Icon(Icons.auto_awesome_outlined),
                 label: const Text('Load demo show'),
               ),
@@ -194,16 +236,31 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
                     : () {
                         setState(() {
                           _script = null;
+                          _saved = null;
                           _loadError = null;
                           _eventPage = 0;
                           _findingPage = 0;
                         });
+                        widget.savedShows?.setOpen(null);
                         widget.onScriptChanged?.call(null);
                       },
                 child: const Text('Unload'),
               ),
           ],
         ),
+        if (widget.savedShows case final saved?)
+          SavedShowsList(
+            saved: saved,
+            loaded: _saved,
+            onOpen: busy ? null : (show) => _load(copy: show),
+            // The question would cover STOP.
+            onDelete: busy || master?.armed.isNotEmpty == true
+                ? null
+                : (show) {
+                    saved.delete(show);
+                    if (_saved?.id == show.id) setState(() => _saved = null);
+                  },
+          ),
         const SizedBox(height: 12),
         if (session?.ready != true)
           Card(
@@ -296,6 +353,15 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
+                  if (_saved case final copy? when _fromCopy)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        'Opened from the copy saved ${savedTime(copy.saved)}. '
+                        'If the file has changed since, load it again.',
+                        style: const TextStyle(color: Colors.amber),
+                      ),
+                    ),
                   const SizedBox(height: 8),
                   Text(
                     '${script.events.length} cue events • ${script.events.map((event) => event.channel).toSet().length} channels • ${script.auxiliaryCount} auxiliary rows',

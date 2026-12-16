@@ -345,6 +345,32 @@ The status bar reads DEMO MODE throughout. The simulation is in `lib/demo/`. It 
 USB or platform code and speaks the radio's own protocol, so the app's normal arm, fire
 and script code runs against it.
 
+## Show log
+
+**Checks > Show log** lists what happened on each connection to the radio: arming and
+disarming, manual fires, scripts, the checklist verdict when arming began, lost replies,
+faults and STOP. A connection where nothing was armed, sent or fired is not kept.
+
+- Each entry is written to its file as it happens, so a crash or flat battery keeps
+  everything up to that point.
+- **Script cues** are listed from each module's own fire count, which the app already
+  reads when a run is paused, finished or disarmed. The log sends nothing extra. Times are
+  the scheduled ones. Until that count is read, the cues of a running script don't show.
+- **Not fired: cues … Treat as live** lists what was left when a run ended early. If the
+  count can't settle it (manual fire after a script, or the radio was lost), the log says
+  that instead.
+- **Manual fires** are logged as sent. The module does not confirm them.
+- If the app closes or crashes with modules armed, the log ends with an error for each
+  module that had not confirmed its disarm.
+- A fired cue means the module switched its output on, not that the firework lit.
+
+**Export CSV** saves a log to a file. It is off while anything is armed, because the
+system's save dialog would cover the STOP button. Every row says DEMO or Real.
+
+The device keeps the newest 200 real logs and 20 demo logs, and deletes older ones. They
+are in the app's private storage on Android and in `%APPDATA%\Nightfire\show_logs` on
+Windows, one JSON-lines file each.
+
 ## Radio setup
 
 The existing UART bridge exposes a MicroPython console on USB, not raw application

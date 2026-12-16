@@ -10,8 +10,22 @@ scripts. The radio's diagnostic command allowlist is unchanged.
 
 Use **Load script** to select a file with the platform file picker. Canceling
 keeps the current script. A failed import clears the previous document/report so
-an earlier successful check cannot be mistaken for the new file. Imported data
-stays in memory across navigation; restarting the application requires reloading.
+an earlier successful check cannot be mistaken for the new file.
+
+## Saved shows
+
+Loading a file that has at least one cue event keeps a copy of it in the app. **Saved
+shows** lists the copies, newest first; tap one to load it. A file with the same name
+replaces the earlier copy. The bin icon deletes a copy, never the original file.
+
+The show that was open when the app closed is loaded again at the next start, with a note
+saying when the copy was saved. If the file was edited since, load it again. **Unload**
+stops it from coming back but keeps the copy.
+
+Only the script is saved. What was sent to modules, continuity readings and the armed
+state are not, so after a restart send the script and run the checklist again. The
+built-in demo show is not saved. Copies are in the app's private storage on Android and in
+`%APPDATA%\Nightfire\saved_shows` on Windows; uninstalling the Android app deletes them.
 
 The collapsed **How script checks work** section contains the channel mapping,
 saved-reading guidance, and local import limitations. When disconnected, a single

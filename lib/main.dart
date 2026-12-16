@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
 import 'controller/radio_session.dart';
+import 'controller/show_checklist.dart';
 import 'demo/demo_mode.dart';
+import 'log/show_log.dart';
 import 'transport/native_usb_transport.dart';
 import 'transport/radio_transport.dart';
 import 'widgets/field_modules_panel.dart';
@@ -24,6 +26,8 @@ import 'widgets/arm_key_dialog.dart';
 import 'widgets/manual_fire_panel.dart';
 import 'widgets/firmware_panel.dart';
 import 'widgets/settings_panel.dart';
+import 'widgets/show_log_panel.dart';
+import 'scripts/saved_shows.dart';
 import 'settings/battery_settings.dart';
 
 /// Indexes of these tabs in [ControllerNavigation.destinations].
@@ -35,13 +39,30 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final batterySettings = await BatterySettings.load();
   final demoMode = await DemoMode.load();
-  runApp(NightfireApp(batterySettings: batterySettings, demoMode: demoMode));
+  final showLog = await ShowLog.open();
+  final savedShows = await SavedShows.open();
+  runApp(
+    NightfireApp(
+      batterySettings: batterySettings,
+      demoMode: demoMode,
+      showLog: showLog,
+      savedShows: savedShows,
+    ),
+  );
 }
 
 class NightfireApp extends StatelessWidget {
-  const NightfireApp({super.key, this.batterySettings, this.demoMode = false});
+  const NightfireApp({
+    super.key,
+    this.batterySettings,
+    this.demoMode = false,
+    this.showLog,
+    this.savedShows,
+  });
   final BatterySettings? batterySettings;
   final bool demoMode;
+  final ShowLog? showLog;
+  final SavedShows? savedShows;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Nightfire',
@@ -52,7 +73,11 @@ class NightfireApp extends StatelessWidget {
       scaffoldBackgroundColor: const Color(0xff10151d),
       useMaterial3: true,
     ),
-    home: RadioPage(demoMode: demoMode),
+    home: RadioPage(
+      demoMode: demoMode,
+      showLog: showLog,
+      savedShows: savedShows,
+    ),
     builder: (context, child) => BatterySettingsScope(
       settings: batterySettings ?? BatterySettings(),
       child: child!,
@@ -69,6 +94,8 @@ class RadioPage extends StatefulWidget {
     this.keepScreenOn,
     this.radioAttached,
     this.demoMode = false,
+    this.showLog,
+    this.savedShows,
   });
   final RadioTransport? transport;
   final Future<ScriptSource?> Function()? pickScript;
@@ -87,6 +114,12 @@ class RadioPage extends StatefulWidget {
 
   /// Start on the simulated modules; Settings changes it while running.
   final bool demoMode;
+
+  /// Without one, the log lasts until the app closes.
+  final ShowLog? showLog;
+
+  /// Without this, loaded scripts are not kept.
+  final SavedShows? savedShows;
   @override
   State<RadioPage> createState() => _RadioPageState();
 }
@@ -149,13 +182,52 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
     ),
   );
 
+  late final ShowLog _log = widget.showLog ?? ShowLog();
+
+  /// The Checks page shows the log instead of the checklist.
+  bool _showingLog = false;
+
+  /// Shows [session] on every page and records it in the log.
+  void _adopt(RadioSession? session) {
+    _session = session
+      ?..log = _log
+      ..beforeArming = (() => _logChecklist(session))
+      ..addListener(_update);
+  }
+
+  /// Records how the checklist stood when arming began, so the log shows
+  /// what was known and gone ahead with.
+  void _logChecklist(RadioSession session) {
+    final script = _loadedScript;
+    if (!mounted || script == null) return;
+    final checklist = ShowChecklist.check(
+      session,
+      script,
+      BatterySettingsScope.of(context),
+      arming: true,
+    );
+    final stops = checklist.verdict == ShowVerdict.noGo;
+    _log.add(
+      stops ? ShowLogKind.warning : ShowLogKind.info,
+      'Checklist before arming: ${checklist.label}',
+    );
+    for (final item in checklist.items) {
+      if (item.state == CheckState.pass) continue;
+      _log.add(
+        item.stopsShow ? ShowLogKind.warning : ShowLogKind.info,
+        '${item.title}: '
+        '${item.problems.isEmpty ? item.summary : item.problems.map((p) => p.text).join('; ')}',
+      );
+    }
+  }
+
   /// Closes the current session, which disconnects its radio, and continues
   /// on [next]. Pages are rebuilt, so nothing read or loaded with one radio
   /// carries over to another.
   void _useSession(RadioSession? next) {
     _session?.removeListener(_update);
     _session?.dispose();
-    _session = next?..addListener(_update);
+    _adopt(next);
     setState(() {
       _useRelay = false;
       _devices = [];
@@ -252,11 +324,11 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
       });
     });
     if (widget.demoMode) {
-      final demo = DemoSession()..addListener(_update);
-      _session = demo;
+      final demo = DemoSession();
+      _adopt(demo);
       unawaited(demo.start());
     } else {
-      _session = _realSession()?..addListener(_update);
+      _adopt(_realSession());
       _findRadio();
     }
   }
@@ -736,11 +808,14 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                     ScriptsPanel(
                       session: session,
                       pickScript: widget.pickScript,
+                      savedShows: widget.savedShows,
                       onPickingScriptChanged: _pickingScriptChanged,
                       onOpenRadio: () =>
                           setState(() => _section = kRadioSection),
-                      onOpenChecklist: () =>
-                          setState(() => _section = kChecklistSection),
+                      onOpenChecklist: () => setState(() {
+                        _showingLog = false;
+                        _section = kChecklistSection;
+                      }),
                       onScriptChanged: (script) =>
                           setState(() => _loadedScript = script),
                       onOpenModule: (focus) => setState(() {
@@ -750,18 +825,50 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                     ),
                   ]),
                   _page('checklist', [
-                    ChecklistPanel(
-                      session: session,
-                      script: _loadedScript,
-                      onOpenRadio: () =>
-                          setState(() => _section = kRadioSection),
-                      onOpenScripts: () =>
-                          setState(() => _section = kScriptsSection),
-                      onOpenModule: (focus) => setState(() {
-                        _moduleFocus = focus;
-                        _section = 0;
-                      }),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment(
+                            value: false,
+                            icon: Icon(Icons.checklist),
+                            label: Text('Checklist'),
+                          ),
+                          ButtonSegment(
+                            value: true,
+                            icon: Icon(Icons.history),
+                            label: Text('Show log'),
+                          ),
+                        ],
+                        selected: {_showingLog},
+                        onSelectionChanged: (chosen) =>
+                            setState(() => _showingLog = chosen.single),
+                      ),
                     ),
+                    const SizedBox(height: 16),
+                    if (_showingLog)
+                      ShowLogPanel(
+                        log: _log,
+                        exportBlocked:
+                            session != null &&
+                            (session.master.armed.isNotEmpty ||
+                                session.master.running ||
+                                session.master.stopping),
+                        onPickingFile: _pickingScriptChanged,
+                      )
+                    else
+                      ChecklistPanel(
+                        session: session,
+                        script: _loadedScript,
+                        onOpenRadio: () =>
+                            setState(() => _section = kRadioSection),
+                        onOpenScripts: () =>
+                            setState(() => _section = kScriptsSection),
+                        onOpenModule: (focus) => setState(() {
+                          _moduleFocus = focus;
+                          _section = 0;
+                        }),
+                      ),
                   ]),
                   connectionPage,
                   _page('interface', [

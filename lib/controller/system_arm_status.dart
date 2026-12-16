@@ -48,7 +48,7 @@ class SystemArmStatus {
       );
     }
     if (status != null) {
-      final fault = _fault(status.faults);
+      final fault = faultText(status.faults);
       if (fault != null) {
         return SystemArmStatus(
           SystemArmLevel.error,
@@ -81,7 +81,10 @@ class SystemArmStatus {
     if (!master.supported) {
       // Monitor firmware: no arming through this bridge.
       if (status == null) {
-        return const SystemArmStatus(SystemArmLevel.unknown, 'ARM STATE UNKNOWN');
+        return const SystemArmStatus(
+          SystemArmLevel.unknown,
+          'ARM STATE UNKNOWN',
+        );
       }
       return keyArmed
           ? withError(SystemArmLevel.commandArmed, 'COMMAND MODULE ARMED')
@@ -104,7 +107,7 @@ class SystemArmStatus {
 
   /// Command module faults that matter for arming. The LED fault and the
   /// start-up key latch are reported elsewhere.
-  static String? _fault(int faults) {
+  static String? faultText(int faults) {
     final problems = [
       if (faults & 1 != 0) 'ARM key switch fault',
       if (faults & 8 != 0) 'radio unavailable',

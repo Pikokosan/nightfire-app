@@ -1,3 +1,4 @@
+import '../log/show_log.dart';
 import '../scripts/script_document.dart';
 import '../settings/battery_settings.dart';
 import 'field_module.dart';
@@ -95,11 +96,14 @@ class ShowChecklist {
   static String _count(int count, String noun) =>
       '$count $noun${count == 1 ? '' : 's'}';
 
+  /// [arming] is for the moment modules are armed, when the key belongs on
+  /// ARM.
   static ShowChecklist check(
     RadioSession? session,
     ScriptDocument? script,
     BatterySettings batteries, {
     DateTime? now,
+    bool arming = false,
   }) {
     if (session != null && session.ready) {
       final master = session.master;
@@ -119,7 +123,7 @@ class ShowChecklist {
     final items = <CheckItem>[
       radio,
       radioOk
-          ? _armSwitch(session!)
+          ? _armSwitch(session!, arming)
           : const CheckItem(
               'Arm switch',
               CheckState.waiting,
@@ -193,7 +197,7 @@ class ShowChecklist {
     return CheckItem(title, CheckState.pass, 'Connected • $firmware');
   }
 
-  static CheckItem _armSwitch(RadioSession session) {
+  static CheckItem _armSwitch(RadioSession session, bool arming) {
     const title = 'Arm switch';
     final status = session.interfaceStatus;
     if (status == null) {
@@ -208,6 +212,9 @@ class ShowChecklist {
       return CheckItem(title, CheckState.blocked, system.error ?? system.label);
     }
     if (status.switchPin != null && status.switchPosition == 2) {
+      if (arming && !session.armKeyLockout) {
+        return const CheckItem(title, CheckState.pass, 'Key is on ARM');
+      }
       return const CheckItem(
         title,
         CheckState.caution,
@@ -292,7 +299,8 @@ class ShowChecklist {
         );
       }
     }
-    final summary = '${found.length} of ${_count(groups.length, 'module')} found';
+    final summary =
+        '${found.length} of ${_count(groups.length, 'module')} found';
     return (CheckItem.from('Modules', problems, pass: summary), found);
   }
 
@@ -408,7 +416,7 @@ class ShowChecklist {
     final problems = [
       for (final MapEntry(key: (module, problem), value: cues) in bad.entries)
         CheckProblem(
-          '${_name(module)}, ${_cueList(cues)}: $problem',
+          '${_name(module)}, ${cueList(cues)}: $problem',
           focus: ModuleFocus(
             uid: module.uid,
             cue: cues.length == 1 ? cues.single : null,
@@ -416,7 +424,7 @@ class ShowChecklist {
         ),
       for (final MapEntry(key: uid, value: cues) in unused.entries)
         CheckProblem(
-          '${_name(session.modules[uid]!)}, ${_cueList(cues)}: connected but '
+          '${_name(session.modules[uid]!)}, ${cueList(cues)}: connected but '
           'not in this script',
           blocking: false,
           focus: ModuleFocus(uid: uid),
@@ -496,20 +504,6 @@ class ShowChecklist {
         status.startsWith('Measurement warning');
     final text = keep ? status : status.split(':').first;
     return text[0].toLowerCase() + text.substring(1);
-  }
-
-  /// "cue 4" or "cues 1–3, 7".
-  static String _cueList(Iterable<int> numbers) {
-    final sorted = numbers.toSet().toList()..sort();
-    final parts = <String>[];
-    for (var i = 0; i < sorted.length; i++) {
-      final first = sorted[i];
-      while (i + 1 < sorted.length && sorted[i + 1] == sorted[i] + 1) {
-        i++;
-      }
-      parts.add(first == sorted[i] ? '$first' : '$first–${sorted[i]}');
-    }
-    return '${sorted.length == 1 ? 'cue' : 'cues'} ${parts.join(', ')}';
   }
 
   static bool _stale(DateTime? at, DateTime now) =>

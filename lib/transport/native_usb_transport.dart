@@ -25,6 +25,18 @@ class NativeUsbTransport implements RadioTransport {
     return attached.stream;
   }
 
+  /// Android only: the app's private storage.
+  static Future<String?> filesDir() => _methods.invokeMethod<String>('filesDir');
+
+  /// Android only: asks where to save [text], then writes it there. False if
+  /// the user cancelled.
+  static Future<bool> saveText(String name, String text) async =>
+      await _methods.invokeMethod<bool>('saveText', {
+        'name': name,
+        'text': text,
+      }) ??
+      false;
+
   /// Android only: stops the screen timing out while the app is in front.
   static Future<void> keepScreenOn(bool on) =>
       _methods.invokeMethod<void>('keepScreenOn', on);

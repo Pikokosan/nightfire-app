@@ -5,6 +5,9 @@ part of 'radio_session.dart';
 class MasterController {
   MasterController(this.session);
   final RadioSession session;
+
+  /// Works out which script cues fired, for the show log.
+  late final tally = ScriptTally(session._note);
   final armed = <int>{};
   final uploaded = <int, List<(int, BigInt)>>{};
   final _scriptStartSequence = <int, int>{};
@@ -94,6 +97,7 @@ class MasterController {
             ? _clock.elapsedMilliseconds - _audioStatusAtMs
             : 0);
   }
+
   bool get supported =>
       session.ready && isMasterFirmware(session.values['Firmware']);
   bool get available => supported && !session.busy && !interrupted && !stopping;
@@ -136,6 +140,8 @@ class MasterController {
     String label,
     Future<void> Function(int) body, {
     bool recovery = false,
+    int? uid,
+    int? cue,
   }) async {
     if (!supported || session.busy || stopping || (interrupted && !recovery)) {
       return false;
@@ -158,6 +164,7 @@ class MasterController {
       status = '$label unconfirmed: $error';
       lastError =
           '$label not confirmed: ${error is StateError ? error.message : error}';
+      session._note(ShowLogKind.error, lastError!, uid: uid, cue: cue);
       return false;
     } finally {
       session.busy = false;
@@ -248,6 +255,7 @@ class MasterController {
     }
     module.outputStatus = result;
     module.outputStatusAt = DateTime.now();
+    tally.status(uid, result);
     return result;
   }
 
@@ -269,6 +277,7 @@ class MasterController {
       throw StateError('Field output hardware did not confirm ARM');
     }
     armed.add(uid);
+    session._note(ShowLogKind.action, ShowLogRecord.armed, uid: uid);
   }
 
   /// DISARM is safe to repeat, so a lost packet or ACK is retried (like
@@ -293,6 +302,7 @@ class MasterController {
         output.activeMask != BigInt.zero) {
       throw StateError('Field output hardware did not confirm DISARM');
     }
+    session._note(ShowLogKind.action, ShowLogRecord.disarmed, uid: uid);
   }
 
   /// Runs [action] on every module, continuing past per-module failures the
@@ -307,10 +317,15 @@ class MasterController {
     for (final uid in uids.toList()) {
       try {
         await action(uid, epoch);
-      } catch (_) {
+      } catch (error) {
         // A cancelled session must abort the whole sweep, not count a failure.
         _check(epoch);
         failed++;
+        session._note(
+          ShowLogKind.error,
+          '$verb not confirmed: ${error is StateError ? error.message : error}',
+          uid: uid,
+        );
       }
       session.notifyListeners();
     }
@@ -319,11 +334,23 @@ class MasterController {
     }
   }
 
-  Future<bool> armModule(int uid) =>
-      _operation('Arm module', (epoch) => _armOne(uid, epoch));
+  /// Lets the log note how things stood before the first module is armed.
+  void _beforeArming() {
+    if (available && armed.isEmpty) session.beforeArming?.call();
+  }
+
+  Future<bool> armModule(int uid) {
+    _beforeArming();
+    return _operation('Arm module', (epoch) => _armOne(uid, epoch), uid: uid);
+  }
 
   /// Arms every discovered module (the master's single ARM toggle).
-  Future<bool> armAll() => _operation('Arm all modules', (epoch) async {
+  Future<bool> armAll() {
+    _beforeArming();
+    return _armAll();
+  }
+
+  Future<bool> _armAll() => _operation('Arm all modules', (epoch) async {
     if (session.armKeyLockout) throw StateError(armKeyLockoutMessage);
     // An audio box would NACK ARM (audio_box/design.md); disarm keeps it.
     final targets = session.fieldModules
@@ -363,10 +390,12 @@ class MasterController {
     running = false;
     pausedAtMs = null;
     completed = true;
+    session._note(ShowLogKind.action, 'Script finished');
     if (await disarmAll()) {
       status = 'Script complete; all modules disarmed';
       if (chased && chaseUnfired > 0) {
-        status = 'Show complete; $chaseUnfired cue(s) not fired '
+        status =
+            'Show complete; $chaseUnfired cue(s) not fired '
             '(the audio jumped past them, or a module lost the timecode); '
             'all modules disarmed';
       }
@@ -379,13 +408,20 @@ class MasterController {
 
   /// Stop/disarm interrupts uploads, queries and pending actuation immediately.
   /// Broadcast acceptance is never presented as a remote acknowledgement.
-  Future<void> emergencyStop() async {
+  /// [reason] is what asked for it, for the log, when it wasn't a button.
+  Future<void> emergencyStop([String? reason]) async {
     if (stopping) return;
     if (!supported) {
       invalidate();
       session.notifyListeners();
       return;
     }
+    session._note(
+      ShowLogKind.warning,
+      'STOP and DISARM sent to every module'
+      '${reason == null ? '' : ': $reason'}',
+    );
+    tally.abandoned();
     interrupted = true;
     stopping = true;
     _scriptTimer?.cancel();
@@ -420,12 +456,18 @@ class MasterController {
     status = failure == null
         ? 'STOP/DISARM transmitted; confirm disarm per module'
         : 'STOP/DISARM transmission incomplete: $failure';
+    if (failure != null) session._note(ShowLogKind.error, status);
     stopping = false;
     session.notifyListeners();
   }
 
   /// Arms only the modules that hold the uploaded script.
-  Future<bool> armScriptModules() =>
+  Future<bool> armScriptModules() {
+    _beforeArming();
+    return _armScriptModules();
+  }
+
+  Future<bool> _armScriptModules() =>
       _operation('Arm script modules', (epoch) async {
         if (session.armKeyLockout) throw StateError(armKeyLockoutMessage);
         if (uploaded.isEmpty) {
@@ -444,36 +486,48 @@ class MasterController {
     'Disarm module',
     (epoch) => _disarmOne(uid, epoch),
     recovery: true,
+    uid: uid,
   );
 
   /// Manual fire matches master_main.py's fire_unique(): one FIRE packet is
   /// transmitted and nothing waits on the module. The bridge's reply only
   /// means the packet went out over RF. FIRE is never retried.
-  Future<bool> fire(int uid, int cue) =>
-      _operation('Send fire cue $cue', (epoch) async {
-        final module = session.modules[uid];
-        if (!armed.contains(uid) ||
-            module == null ||
-            cue < 1 ||
-            cue > module.cueCount ||
-            running ||
-            stepping) {
-          throw StateError('Arm the selected module before firing a valid cue');
-        }
-        if (_clock.elapsedMilliseconds - _lastFireMs < 180) {
-          throw StateError('Manual fire debounce is active');
-        }
-        _lastFireMs = _clock.elapsedMilliseconds;
-        _check(epoch);
-        await session._request(
-          0x10,
-          masterUnique(uid, 0x20, maskBytes(BigInt.one << (cue - 1))),
-        );
-        _check(epoch);
-        lastFire = (uid: uid, cue: cue);
-        lastFireAt = DateTime.now();
-        firedCues.putIfAbsent(uid, () => {}).add(cue);
-      });
+  Future<bool> fire(int uid, int cue) => _operation(
+    'Send fire cue $cue',
+    (epoch) async {
+      final module = session.modules[uid];
+      if (!armed.contains(uid) ||
+          module == null ||
+          cue < 1 ||
+          cue > module.cueCount ||
+          running ||
+          stepping) {
+        throw StateError('Arm the selected module before firing a valid cue');
+      }
+      if (_clock.elapsedMilliseconds - _lastFireMs < 180) {
+        throw StateError('Manual fire debounce is active');
+      }
+      _lastFireMs = _clock.elapsedMilliseconds;
+      _check(epoch);
+      await session._request(
+        0x10,
+        masterUnique(uid, 0x20, maskBytes(BigInt.one << (cue - 1))),
+      );
+      _check(epoch);
+      lastFire = (uid: uid, cue: cue);
+      lastFireAt = DateTime.now();
+      firedCues.putIfAbsent(uid, () => {}).add(cue);
+      tally.manualFire(uid);
+      session._note(
+        ShowLogKind.fire,
+        'Manual fire sent (the module does not confirm it)',
+        uid: uid,
+        cue: cue,
+      );
+    },
+    uid: uid,
+    cue: cue,
+  );
 
   void _requireDisarmed() {
     if (armed.isNotEmpty || running || stepping) {
@@ -582,58 +636,60 @@ class MasterController {
   /// Sends the cue hold time to every discovered module. Each module saves
   /// it and replies with the value it now uses; modules that don't confirm
   /// are listed in the error (no reply: field firmware before 0.3.1).
-  Future<bool> pushFirePulse(int ms) =>
-      _operation('Send cue hold time', (epoch) async {
-        _requireDisarmed();
-        if (!session.supportsFirePulse) {
-          throw StateError('Needs radio firmware usb-master-0.4.5 or newer');
-        }
-        if (ms < RadioSession.firePulseMinMs ||
-            ms > RadioSession.firePulseMaxMs) {
-          throw ArgumentError(
-            'Hold time must be ${RadioSession.firePulseMinMs}-'
-            '${RadioSession.firePulseMaxMs} ms',
-          );
-        }
-        final targets = session.fieldModules
-            .where((m) => m.seenInScan)
-            .toList();
-        if (targets.isEmpty) throw StateError('Scan for modules first');
-        final failed = <String>[];
-        for (final module in targets) {
-          try {
-            module.firePulseMs = await _firePulse(
-              module.uid,
-              epoch,
-              bigEndian(ms, 2),
-            );
-            module.firePulseError = module.firePulseMs == ms
-                ? null
-                : 'Module kept ${module.firePulseMs} ms';
-          } on ModuleRejection catch (error) {
-            _check(epoch);
-            module.firePulseError = switch (error.code) {
-              1 => 'Armed',
-              5 => 'Busy (script running)',
-              3 => 'Value refused',
-              _ => 'Rejected (code ${error.code})',
-            };
-          } catch (_) {
-            _check(epoch);
-            module.firePulseError = 'No reply (needs field firmware 0.3.1+)';
-          }
-          if (module.firePulseError != null) failed.add(module.id);
-          session.notifyListeners();
-        }
-        if (failed.isNotEmpty) {
-          throw StateError(
-            'Hold time not confirmed by ${failed.length} module(s): '
-            '${failed.join(', ')}',
-          );
-        }
-      });
+  Future<bool> pushFirePulse(int ms) => _operation('Send cue hold time', (
+    epoch,
+  ) async {
+    _requireDisarmed();
+    if (!session.supportsFirePulse) {
+      throw StateError('Needs radio firmware usb-master-0.4.5 or newer');
+    }
+    if (ms < RadioSession.firePulseMinMs || ms > RadioSession.firePulseMaxMs) {
+      throw ArgumentError(
+        'Hold time must be ${RadioSession.firePulseMinMs}-'
+        '${RadioSession.firePulseMaxMs} ms',
+      );
+    }
+    final targets = session.fieldModules.where((m) => m.seenInScan).toList();
+    if (targets.isEmpty) throw StateError('Scan for modules first');
+    final failed = <String>[];
+    for (final module in targets) {
+      try {
+        module.firePulseMs = await _firePulse(
+          module.uid,
+          epoch,
+          bigEndian(ms, 2),
+        );
+        module.firePulseError = module.firePulseMs == ms
+            ? null
+            : 'Module kept ${module.firePulseMs} ms';
+      } on ModuleRejection catch (error) {
+        _check(epoch);
+        module.firePulseError = switch (error.code) {
+          1 => 'Armed',
+          5 => 'Busy (script running)',
+          3 => 'Value refused',
+          _ => 'Rejected (code ${error.code})',
+        };
+      } catch (_) {
+        _check(epoch);
+        module.firePulseError = 'No reply (needs field firmware 0.3.1+)';
+      }
+      if (module.firePulseError != null) failed.add(module.id);
+      session.notifyListeners();
+    }
+    if (failed.isNotEmpty) {
+      throw StateError(
+        'Hold time not confirmed by ${failed.length} module(s): '
+        '${failed.join(', ')}',
+      );
+    }
+  });
 
-  Future<int> _firePulse(int uid, int epoch, [List<int> data = const []]) async {
+  Future<int> _firePulse(
+    int uid,
+    int epoch, [
+    List<int> data = const [],
+  ]) async {
     _check(epoch);
     final reply = await session._queryModule(
       uid,
@@ -684,6 +740,7 @@ class MasterController {
     if (plan.values.any((events) => events.length > 192)) {
       throw StateError('Field firmware permits 192 events per module');
     }
+    tally.abandoned();
     uploaded.clear();
     _scriptStartSequence.clear();
     document = null;
@@ -749,6 +806,12 @@ class MasterController {
           );
         }
         session.modules[module.key]!.info = info;
+        session._note(
+          ShowLogKind.action,
+          'Script "${script.name}" sent and confirmed: '
+          '${entries.length} events',
+          uid: module.key,
+        );
       }
       document = script;
       stepIndex = 0;
@@ -762,6 +825,7 @@ class MasterController {
   Future<bool> clearScript() => _operation('Clear script', (epoch) async {
     _requireDisarmed();
     final targets = uploaded.keys.toList();
+    tally.abandoned();
     document = null;
     uploaded.clear();
     pausedAtMs = null;
@@ -776,69 +840,88 @@ class MasterController {
       uploaded.values.expand((e) => e.map((e) => e.$1)).toSet().toList()
         ..sort();
 
-  Future<bool> startScript({bool step = false, int offsetMs = 0}) =>
-      _operation(step ? 'Prepare step mode' : 'Start script', (epoch) async {
-        if (document == null ||
-            uploaded.isEmpty ||
-            running ||
-            stepping ||
-            uploaded.keys.any((uid) => !armed.contains(uid)) ||
-            offsetMs < 0 ||
-            offsetMs > eventTimes.last) {
-          throw StateError('Upload and arm every script module first');
-        }
-        stepIndex = eventTimes.indexWhere((time) => time >= offsetMs);
-        completed = false;
-        _endChase();
-        if (step) {
-          pausedAtMs = null;
-          stepping = true;
-          return;
-        }
-        _runOffsetMs = offsetMs;
-        for (var i = 0; i < 3; i++) {
+  Future<bool> startScript({bool step = false, int offsetMs = 0}) => _operation(
+    step ? 'Prepare step mode' : 'Start script',
+    (epoch) async {
+      if (document == null ||
+          uploaded.isEmpty ||
+          running ||
+          stepping ||
+          uploaded.keys.any((uid) => !armed.contains(uid)) ||
+          offsetMs < 0 ||
+          offsetMs > eventTimes.last) {
+        throw StateError('Upload and arm every script module first');
+      }
+      stepIndex = eventTimes.indexWhere((time) => time >= offsetMs);
+      completed = false;
+      _endChase();
+      final resuming = !step && pausedAtMs == offsetMs;
+      if (resuming) {
+        tally.resumed(offsetMs);
+      } else {
+        tally.abandoned();
+      }
+      session._note(
+        ShowLogKind.action,
+        step
+            ? 'Step mode started: "${document!.name}"'
+            : resuming
+            ? 'Script resumed from ${_scriptTime(offsetMs)}'
+            : 'Script started: "${document!.name}"'
+                  '${offsetMs == 0 ? '' : ' from ${_scriptTime(offsetMs)}'}',
+      );
+      if (step) {
+        pausedAtMs = null;
+        stepping = true;
+        return;
+      }
+      _runOffsetMs = offsetMs;
+      for (var i = 0; i < 3; i++) {
+        await _broadcast(0x75, epoch, bigEndian(ticks, 4));
+      }
+      // All modules receive one shared absolute start, allowing ACK latency.
+      final delay = startLeadMs + uploaded.length * startLeadPerModuleMs;
+      if (delay > 60000) {
+        throw StateError('Too many modules for a synchronized start');
+      }
+      final start = (ticks + delay) & 0x3fffffff;
+      _startMs = _clock.elapsedMilliseconds + delay - offsetMs;
+      final zero = DateTime.now().add(Duration(milliseconds: delay - offsetMs));
+      running = true;
+      _scriptTimer = Timer.periodic(
+        const Duration(milliseconds: 200),
+        (_) => unawaited(_scriptHeartbeat(epoch)),
+      );
+      try {
+        for (final uid in uploaded.keys) {
+          final before = await _outputStatus(uid, epoch);
+          _scriptStartSequence[uid] = before.fireSequence;
           await _broadcast(0x75, epoch, bigEndian(ticks, 4));
-        }
-        // All modules receive one shared absolute start, allowing ACK latency.
-        final delay = startLeadMs + uploaded.length * startLeadPerModuleMs;
-        if (delay > 60000) {
-          throw StateError('Too many modules for a synchronized start');
-        }
-        final start = (ticks + delay) & 0x3fffffff;
-        _startMs = _clock.elapsedMilliseconds + delay - offsetMs;
-        running = true;
-        _scriptTimer = Timer.periodic(
-          const Duration(milliseconds: 200),
-          (_) => unawaited(_scriptHeartbeat(epoch)),
-        );
-        try {
-          for (final uid in uploaded.keys) {
-            final before = await _outputStatus(uid, epoch);
-            _scriptStartSequence[uid] = before.fireSequence;
-            await _broadcast(0x75, epoch, bigEndian(ticks, 4));
-            if (_clock.elapsedMilliseconds >= _startMs + offsetMs - 1000) {
-              throw StateError('Start deadline missed; script stopped');
-            }
-            await _ack(uid, 0x72, epoch, [
-              ...bigEndian(scriptId!, 2),
-              ...bigEndian(delay, 2),
-              ...bigEndian(offsetMs, 4),
-              ...bigEndian(start, 4),
-            ]);
-            final started = await _outputStatus(uid, epoch);
-            if (!started.armed ||
-                !started.driverEnabled ||
-                !started.scriptRunning) {
-              throw StateError('Field module did not confirm script start');
-            }
+          if (_clock.elapsedMilliseconds >= _startMs + offsetMs - 1000) {
+            throw StateError('Start deadline missed; script stopped');
           }
-          pausedAtMs = null;
-          skippedOnPause = 0;
-        } catch (_) {
-          await emergencyStop();
-          rethrow;
+          _tallyStart(uid, before.fireSequence, zero, offsetMs);
+          await _ack(uid, 0x72, epoch, [
+            ...bigEndian(scriptId!, 2),
+            ...bigEndian(delay, 2),
+            ...bigEndian(offsetMs, 4),
+            ...bigEndian(start, 4),
+          ]);
+          final started = await _outputStatus(uid, epoch);
+          if (!started.armed ||
+              !started.driverEnabled ||
+              !started.scriptRunning) {
+            throw StateError('Field module did not confirm script start');
+          }
         }
-      });
+        pausedAtMs = null;
+        skippedOnPause = 0;
+      } catch (_) {
+        await emergencyStop();
+        rethrow;
+      }
+    },
+  );
 
   /// Starts the uploaded show following an audio box: every module gets a
   /// chase START naming [boxUid] and [trackId], then the box is told to
@@ -886,6 +969,11 @@ class MasterController {
         uid: scriptStartChase(uid, scriptId!, boxUid, trackId, audioOffsetMs),
     };
     final play = audioPlay(boxUid, trackId);
+    tally.abandoned();
+    session._note(
+      ShowLogKind.action,
+      'Script started with audio box track $trackId: "${document!.name}"',
+    );
     stepIndex = 0;
     completed = false;
     pausedAtMs = null;
@@ -916,6 +1004,7 @@ class MasterController {
         final before = await _outputStatus(uid, epoch);
         _scriptStartSequence[uid] = before.fireSequence;
         inTime();
+        _tallyStart(uid, before.fireSequence, null);
         final code = await _ackCode(uid, 0x72, epoch, starts[uid]!);
         if (code == 0x00) {
           // Firmware without chase mode starts on its own clock.
@@ -1007,6 +1096,28 @@ class MasterController {
     await _finishRun();
   }
 
+  static String _scriptTime(int ms) =>
+      '${ms ~/ 60000}:${(ms % 60000 / 1000).toStringAsFixed(1).padLeft(4, '0')}';
+
+  void _tallyStart(int uid, int sequence, DateTime? zero, [int offsetMs = 0]) {
+    final group = session.modules[uid]?.group;
+    final descriptions = {
+      for (final event in document!.events)
+        if (event.channel == group)
+          (event.timeMs, event.cue): event.description,
+    };
+    tally.started(
+      uid,
+      events: [
+        for (final event in uploaded[uid]!)
+          if (event.$1 >= offsetMs) event,
+      ],
+      sequence: sequence,
+      zero: zero,
+      describe: (time, cue) => descriptions[(time, cue)] ?? '',
+    );
+  }
+
   Future<void> _scriptHeartbeat(int epoch) async {
     if (_heartbeatBusy || !running) return;
     _heartbeatBusy = true;
@@ -1045,7 +1156,7 @@ class MasterController {
       }
       session.notifyListeners();
     } catch (error) {
-      if (supported) await emergencyStop();
+      if (supported) await emergencyStop('Script heartbeat failed: $error');
       invalidate();
       status = 'Script heartbeat failed: $error';
       session.notifyListeners();
@@ -1088,6 +1199,7 @@ class MasterController {
     await _haltScript(epoch);
     final stoppedAt = elapsedMs;
     running = false;
+    tally.pausing = true;
     var after = _runOffsetMs; // resume no earlier than this
     var before = 1 << 31; // nor later than the first unfired event
     final unfired = <int>[];
@@ -1114,6 +1226,8 @@ class MasterController {
     } catch (_) {
       await emergencyStop();
       rethrow;
+    } finally {
+      tally.pausing = false;
     }
     final resume = after <= before ? stoppedAt.clamp(after, before) : after;
     skippedOnPause = unfired.where((time) => time < resume).length;
@@ -1121,6 +1235,8 @@ class MasterController {
       // Nothing left to resume: the run is over, so disarm as on completion.
       completed = true;
       pausedAtMs = null;
+      tally.abandoned();
+      session._note(ShowLogKind.action, 'Script finished');
       try {
         await _disarmEverything(epoch);
       } catch (_) {
@@ -1130,6 +1246,10 @@ class MasterController {
       return;
     }
     pausedAtMs = resume;
+    session._note(
+      ShowLogKind.action,
+      'Script paused at ${_scriptTime(resume)}',
+    );
   });
 
   /// Ends the run (timed, paused or stepped) without disarming; Start then
@@ -1138,6 +1258,8 @@ class MasterController {
     if (!running && !paused && !stepping) {
       throw StateError('No script is running');
     }
+    session._note(ShowLogKind.action, 'Script stopped');
+    tally.abandoned();
     if (running) await _haltScript(epoch);
     running = false;
     stepping = false;
@@ -1180,6 +1302,14 @@ class MasterController {
         if (after.fireSequence != ((before.fireSequence + 1) & 0xffffffff) ||
             after.lastFireMask != expectedMask) {
           throw StateError('Field output did not confirm script step');
+        }
+        for (final cue in ScriptTally.cuesOf(expectedMask)) {
+          session._note(
+            ShowLogKind.fire,
+            'Fired by a script step, confirmed',
+            uid: module.key,
+            cue: cue,
+          );
         }
       }
       session.values['Last script step'] = '$time ms output confirmed';

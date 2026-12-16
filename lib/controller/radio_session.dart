@@ -6,9 +6,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../protocol/bridge_codec.dart';
 import '../protocol/nfcp_codec.dart';
+import '../log/script_tally.dart';
+import '../log/show_log.dart';
 import '../protocol/interface_status.dart';
 import '../transport/radio_transport.dart';
 import 'field_module.dart';
+import 'system_arm_status.dart';
 import '../protocol/master_codec.dart';
 import '../scripts/script_document.dart';
 
@@ -31,6 +34,7 @@ class RadioSession extends ChangeNotifier {
     _reader = transport.incoming.listen(
       _receive,
       onError: (Object error) {
+        if (ready) _logLost('Radio connection lost: $error');
         status = '$error';
         ready = false;
         _epoch++;
@@ -48,12 +52,109 @@ class RadioSession extends ChangeNotifier {
   /// Runs on simulated modules (Settings > Demo mode), not a real radio.
   final bool isDemo;
 
+  /// Where arming, firing and faults are recorded, if anywhere.
+  ShowLog? log;
+
+  /// Called just before modules are armed, for the log.
+  VoidCallback? beforeArming;
+
+  void _note(
+    ShowLogKind kind,
+    String text, {
+    int? uid,
+    int? cue,
+    DateTime? time,
+    bool keep = true,
+  }) => log?.add(
+    kind,
+    text,
+    uid: uid,
+    group: modules[uid]?.group,
+    cue: cue,
+    time: time,
+    keep: keep,
+  );
+
+  /// Closes the log of this connection. Call before the arm state is cleared.
+  void _logLost(String reason, {bool expected = false}) {
+    final armed = master.armed.length;
+    master.tally.lost();
+    _note(
+      expected && armed == 0 ? ShowLogKind.info : ShowLogKind.error,
+      armed == 0
+          ? reason
+          : '$reason with $armed module${armed == 1 ? '' : 's'} armed. '
+                'Their state is unconfirmed.',
+      keep: armed > 0,
+    );
+    log?.end();
+  }
+
+  int? _loggedKey;
+
+  void _logInterface(InterfaceStatus? before, InterfaceStatus now) {
+    if (now.switchPin != null &&
+        now.switchPosition != 0 &&
+        now.switchPosition != _loggedKey) {
+      final turned = _loggedKey != null;
+      _loggedKey = now.switchPosition;
+      final position = now.switchPosition == 2 ? 'ARM' : 'SAFE';
+      _note(
+        armKeyLockout ? ShowLogKind.warning : ShowLogKind.info,
+        turned
+            ? 'ARM key turned to $position'
+            : 'ARM key is on $position'
+                  '${armKeyLockout ? '. Arming is blocked until it is turned to SAFE' : ''}',
+        keep: false,
+      );
+    }
+    final fault = SystemArmStatus.faultText(now.faults);
+    final previous = SystemArmStatus.faultText(before?.faults ?? 0);
+    if (fault == previous) return;
+    _note(
+      fault == null ? ShowLogKind.info : ShowLogKind.error,
+      fault == null
+          ? 'Command module fault cleared'
+          : 'Command module fault: $fault',
+    );
+  }
+
+  void _logReading(FieldModule module) {
+    final reading = module.resistance;
+    if (reading == null) return;
+    final states = <String, List<int>>{};
+    for (final (index, cue) in reading.cues.indexed) {
+      states.putIfAbsent(cue.label, () => []).add(index + 1);
+    }
+    _note(
+      ShowLogKind.info,
+      'Continuity: ${[for (final state in states.entries) '${cueList(state.value)} ${state.key.toLowerCase()}'].join('; ')}',
+      uid: module.uid,
+      keep: false,
+    );
+  }
+
+  /// Logged when a module stops or starts answering, not at every check.
+  void _setNoReply(FieldModule module, bool noReply) {
+    if (module.noReply == noReply) return;
+    module.noReply = noReply;
+    _note(
+      noReply ? ShowLogKind.warning : ShowLogKind.info,
+      noReply
+          ? 'No reply to a continuity check'
+          : 'Answering continuity checks again',
+      uid: module.uid,
+      keep: false,
+    );
+  }
+
   /// Completes once the settings saved on this device are in place.
   late final Future<void> preferencesLoaded;
   late final MasterController master = MasterController(this);
   final int discoveryRounds;
   final Duration discoveryInterval;
   final Duration moduleTimeout;
+
   /// Every discovered node: field modules, dummies and audio boxes.
   final modules = <int, FieldModule>{};
 
@@ -574,8 +675,26 @@ class RadioSession extends ChangeNotifier {
             (await _queryModule(module.uid, 0x52, 0x53)).data,
           );
           module.error = null;
+          final millivolts = int.tryParse(module.info['Battery mV'] ?? '') ?? 0;
+          _note(
+            ShowLogKind.info,
+            [
+              'Found: ${module.isAudioBox ? 'audio box' : '${module.cueCount} cues'}',
+              if (millivolts > 0)
+                'battery ${(millivolts / 1000).toStringAsFixed(2)} V',
+              if (module.rssi != null) 'signal ${module.rssi} dBm',
+            ].join(', '),
+            uid: module.uid,
+            keep: false,
+          );
         } catch (error) {
           module.error = '$error';
+          _note(
+            ShowLogKind.warning,
+            'Found, but its details could not be read: $error',
+            uid: module.uid,
+            keep: false,
+          );
         }
       }
       if (epoch != _epoch) return;
@@ -606,9 +725,7 @@ class RadioSession extends ChangeNotifier {
       throw ArgumentError('Group must be 0–65535.');
     }
     if (group == module.group) return true;
-    if (fieldModules.any(
-      (other) => other.uid != uid && other.group == group,
-    )) {
+    if (fieldModules.any((other) => other.uid != uid && other.group == group)) {
       throw ArgumentError(
         'Group $group is already assigned to another discovered module.',
       );
@@ -757,7 +874,8 @@ class RadioSession extends ChangeNotifier {
             ? ResistanceSnapshot.parseContinuity(reply.data, module.cueCount)
             : ResistanceSnapshot.parse(reply.data, module.cueCount);
         module.measuredAt = DateTime.now();
-        module.noReply = false;
+        _setNoReply(module, false);
+        _logReading(module);
       } else {
         module.info = moduleInfo(reply.data);
       }
@@ -768,7 +886,7 @@ class RadioSession extends ChangeNotifier {
       if (epoch == _epoch) {
         module.error = '$error';
         status = '$error';
-        if (resistance && error is TimeoutException) module.noReply = true;
+        if (resistance && error is TimeoutException) _setNoReply(module, true);
       }
       return false;
     } finally {
@@ -821,6 +939,14 @@ class RadioSession extends ChangeNotifier {
       ready = true;
       status = 'Radio replied over USB';
       master.interrupted = false;
+      _loggedKey = null;
+      log?.begin(demo: isDemo, radio: values['Firmware'] ?? '');
+      _note(
+        ShowLogKind.info,
+        '${isDemo ? 'Demo radio' : 'Radio'} connected: '
+        '${values['Firmware']} (${values['Radio ID']})',
+        keep: false,
+      );
       if (values['Firmware']?.startsWith('usb-monitor-0.3') == true ||
           master.supported) {
         _hostSession = DateTime.now().microsecondsSinceEpoch & 0xffffffff;
@@ -867,14 +993,15 @@ class RadioSession extends ChangeNotifier {
       final reply = await _request(0x17, const [], heartbeatReplyTimeout);
       if (epoch != _epoch) return;
       heartbeatMisses = 0;
-      final firstStatus = interfaceStatus == null;
+      final previous = interfaceStatus;
       interfaceStatus = InterfaceStatus.parse(reply.payload);
-      _updateArmKeyLatch(interfaceStatus!, firstStatus);
+      _updateArmKeyLatch(interfaceStatus!, previous == null);
+      _logInterface(previous, interfaceStatus!);
       if (master.supported &&
           master.armed.isNotEmpty &&
           interfaceStatus!.switchPin != null &&
           interfaceStatus!.switchPosition != 2) {
-        await master.emergencyStop();
+        await master.emergencyStop('ARM key turned to SAFE');
       }
       if (interfaceStatus!.supportsMasterHeartbeat) {
         final keepalive = await _request(0x19, const [], heartbeatReplyTimeout);
@@ -893,6 +1020,11 @@ class RadioSession extends ChangeNotifier {
       heartbeatMisses++;
       if (heartbeatMisses < maxHeartbeatMisses) {
         debugPrint('Heartbeat reply missed ($heartbeatMisses): $error');
+        _note(
+          ShowLogKind.warning,
+          'The radio missed a heartbeat reply',
+          keep: false,
+        );
         return;
       }
       await _heartbeatLost(epoch, error);
@@ -940,12 +1072,12 @@ class RadioSession extends ChangeNotifier {
       module.resistance = ResistanceSnapshot.parse(reply.data, module.cueCount);
       module.measuredAt = DateTime.now();
       module.error = null;
-      module.noReply = false;
+      _setNoReply(module, false);
       module.replyFlash++;
     } catch (error) {
       if (epoch == _epoch && !master.stopping) {
         module.error = 'Automatic continuity check: $error';
-        if (error is TimeoutException) module.noReply = true;
+        if (error is TimeoutException) _setNoReply(module, true);
       }
     } finally {
       notifyListeners();
@@ -954,6 +1086,7 @@ class RadioSession extends ChangeNotifier {
 
   Future<void> _heartbeatLost(int epoch, Object error) async {
     if (epoch != _epoch) return;
+    if (ready) _logLost('Radio connection lost: $error');
     ready = false;
     _epoch++;
     _cancelPending();
@@ -973,6 +1106,7 @@ class RadioSession extends ChangeNotifier {
       status = 'Radio statistics updated';
     } catch (error) {
       if (epoch != _epoch) return;
+      if (ready) _logLost('Radio connection lost: $error');
       ready = false;
       _epoch++;
       _cancelPending();
@@ -993,6 +1127,7 @@ class RadioSession extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    if (ready) _logLost('Radio disconnected', expected: true);
     _epoch++;
     ready = false;
     _cancelPending();
@@ -1006,6 +1141,7 @@ class RadioSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (ready) _logLost('Radio disconnected', expected: true);
     _disposed = true;
     _epoch++;
     _cancelPending();

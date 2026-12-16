@@ -939,7 +939,9 @@ void main() {
       expect(await start(), isTrue);
       radio.fireSequences[uid] = 2; // the audio jumped past one cue
       radio.boxStatus = status(3, 2500);
-      await waitUntil(() => !session.master.running);
+      await waitUntil(
+        () => !session.master.running && !session.master.stopping,
+      );
       await waitUntil(() => radio.armed[uid] == false);
       expect(session.master.completed, isTrue);
       expect(session.master.chaseUnfired, 1);
@@ -954,7 +956,9 @@ void main() {
       expect(await start(), isTrue);
       radio.boxStatus = null;
       // Each unanswered read waits out the reliable-delivery timeout (~1 s).
-      await waitUntil(() => !session.master.running, 6);
+      await waitUntil(
+        () => !session.master.running && !session.master.stopping, 6,
+      );
       expect(session.master.running, isFalse);
       expect(session.master.status, contains('Audio box stopped answering'));
       expect(radio.packets.where((p) => p.command == 0x11), isNotEmpty);
@@ -964,7 +968,9 @@ void main() {
       await ready();
       expect(await start(), isTrue);
       radio.boxStatus = status(0);
-      await waitUntil(() => !session.master.running);
+      await waitUntil(
+        () => !session.master.running && !session.master.stopping,
+      );
       expect(session.master.status, contains('Audio box stopped the track'));
       expect(session.master.armed, isEmpty);
     });
@@ -973,7 +979,9 @@ void main() {
       await ready();
       expect(await start(), isTrue);
       radio.boxStatus = [0, 8, ...status(1).sublist(2)];
-      await waitUntil(() => !session.master.running);
+      await waitUntil(
+        () => !session.master.running && !session.master.stopping,
+      );
       expect(session.master.status, contains('another track'));
     });
 

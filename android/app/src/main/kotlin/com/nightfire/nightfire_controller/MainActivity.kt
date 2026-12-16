@@ -1,5 +1,6 @@
 package com.nightfire.nightfire_controller
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -39,6 +40,8 @@ class MainActivity : FlutterActivity() {
     private var output: UsbEndpoint? = null
     private var currentDevice: UsbDevice? = null
     private var registered = false
+    private var saving: Pair<MethodChannel.Result, String>? = null
+    private val saveRequest = 0x4e46
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -143,6 +146,29 @@ class MainActivity : FlutterActivity() {
                         if (call.arguments == true) window.addFlags(flag) else window.clearFlags(flag)
                         result.success(null)
                     }
+                    "filesDir" -> result.success(filesDir.absolutePath)
+                    "saveText" -> {
+                        val name = call.argument<String>("name")
+                        val text = call.argument<String>("text")
+                        if (name == null || text == null) result.error("args", "Expected a name and text", null)
+                        else if (saving != null) result.error("busy", "Already saving a file", null)
+                        else {
+                            saving = result to text
+                            try {
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(
+                                    Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                        .addCategory(Intent.CATEGORY_OPENABLE)
+                                        .setType("text/csv")
+                                        .putExtra(Intent.EXTRA_TITLE, name),
+                                    saveRequest,
+                                )
+                            } catch (error: Exception) {
+                                saving = null
+                                result.error("save", "No app can save files here", null)
+                            }
+                        }
+                    }
                     "autoOpen" -> result.success(autoOpenEnabled())
                     "setAutoOpen" -> {
                         val enabled = call.arguments as? Boolean
@@ -160,6 +186,31 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != saveRequest) {
+            @Suppress("DEPRECATION")
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val (result, text) = saving ?: return
+        saving = null
+        val target = data?.data
+        if (resultCode != Activity.RESULT_OK || target == null) {
+            result.success(false)
+            return
+        }
+        worker.execute {
+            try {
+                val stream = contentResolver.openOutputStream(target, "wt") ?: error("Cannot open the file")
+                stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                handler.post { result.success(true) }
+            } catch (error: Exception) {
+                handler.post { result.error("save", error.message, null) }
+            }
+        }
     }
 
     /**
