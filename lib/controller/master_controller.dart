@@ -936,7 +936,7 @@ class MasterController {
           if (_clock.elapsedMilliseconds >= _startMs + offsetMs - 1000) {
             throw StateError('Start deadline missed; script stopped');
           }
-          _tallyStart(uid, before.fireSequence, zero, offsetMs);
+          _tallyStart(uid, before.fireSequence, zero, offsetMs: offsetMs);
           await _ack(uid, 0x72, epoch, [
             ...bigEndian(scriptId!, 2),
             ...bigEndian(delay, 2),
@@ -1215,7 +1215,12 @@ class MasterController {
         final before = await _outputStatus(uid, epoch);
         _scriptStartSequence[uid] = before.fireSequence;
         inTime();
-        _tallyStart(uid, before.fireSequence, null);
+        _tallyStart(
+          uid,
+          before.fireSequence,
+          null,
+          musicOffsetMs: audioOffsetMs,
+        );
         final code = await _ackCode(uid, 0x72, epoch, starts[uid]!);
         if (code == 0x00) {
           // Firmware without chase mode starts on its own clock.
@@ -1237,6 +1242,8 @@ class MasterController {
       inTime();
       await _ack(boxUid, 0x7a, epoch, const [], play);
       _audioStatusAtMs = _clock.elapsedMilliseconds;
+      // Until the box first reports, the music is taken to start now.
+      tally.music(0, DateTime.now());
       _chaseLive = true;
     } catch (_) {
       await emergencyStop();
@@ -1272,6 +1279,9 @@ class MasterController {
     }
     audioStatus = audio;
     _audioStatusAtMs = _clock.elapsedMilliseconds;
+    if (audio.state == ShowState.playing) {
+      tally.music(audio.positionMs, DateTime.now());
+    }
     switch (audio.state) {
       case ShowState.playing || ShowState.paused:
         return;
@@ -1310,12 +1320,17 @@ class MasterController {
   static String _scriptTime(int ms) =>
       '${ms ~/ 60000}:${(ms % 60000 / 1000).toStringAsFixed(1).padLeft(4, '0')}';
 
-  void _tallyStart(int uid, int sequence, DateTime? zero, [int offsetMs = 0]) {
+  void _tallyStart(
+    int uid,
+    int sequence,
+    DateTime? zero, {
+    int offsetMs = 0,
+    int? musicOffsetMs,
+  }) {
     final group = session.modules[uid]?.group;
     final descriptions = {
       for (final event in document!.events)
-        if (event.channel == group)
-          (event.timeMs, event.cue): event.description,
+        if (event.channel == group) (event.timeMs, event.cue): event.label,
     };
     tally.started(
       uid,
@@ -1326,6 +1341,7 @@ class MasterController {
       sequence: sequence,
       zero: zero,
       describe: (time, cue) => descriptions[(time, cue)] ?? '',
+      musicOffsetMs: musicOffsetMs,
     );
   }
 

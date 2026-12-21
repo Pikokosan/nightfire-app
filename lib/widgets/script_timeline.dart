@@ -124,7 +124,7 @@ class _ScriptTimelineState extends State<ScriptTimeline> {
         for (final row in rows.skip(page * 25).take(25))
           ListTile(
             title: Text('Group ${row.event.channel} • Cue ${row.event.cue}'),
-            subtitle: Text('${row.event.description}\n${row.status}'),
+            subtitle: Text('${row.event.label}\n${row.status}'),
             trailing: widget.onOpenModule == null
                 ? null
                 : const Icon(Icons.chevron_right),

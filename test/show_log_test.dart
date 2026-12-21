@@ -6,10 +6,13 @@ import 'package:nightfire_controller/controller/radio_session.dart';
 import 'package:nightfire_controller/controller/show_checklist.dart';
 import 'package:nightfire_controller/demo/demo_mode.dart';
 import 'package:nightfire_controller/demo/demo_transport.dart';
+import 'package:nightfire_controller/log/script_tally.dart';
 import 'package:nightfire_controller/log/show_log.dart';
+import 'package:nightfire_controller/protocol/nfcp_codec.dart';
 import 'package:nightfire_controller/main.dart';
 import 'package:nightfire_controller/scripts/script_document.dart';
 import 'package:nightfire_controller/settings/battery_settings.dart';
+import 'package:nightfire_controller/widgets/settings_panel.dart';
 import 'package:nightfire_controller/widgets/show_log_panel.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -68,19 +71,74 @@ void main() {
       expect((await ShowLog(folder).records()).single.problems, 0);
     });
 
-    test('demos never push out real shows', () async {
-      final real = ShowLog(folder)..begin(demo: false);
-      real.add(ShowLogKind.action, 'Armed');
-      for (var i = 0; i < ShowLog.keepDemo + 5; i++) {
-        File(
-          '${folder.path}/2020010100000${i + 10}-demo.jsonl',
-        ).writeAsStringSync('{"log":1,"started":"2020-01-01","demo":true}\n');
+    void saved(int count, {required bool demo, int from = 10}) {
+      for (var i = from; i < from + count; i++) {
+        File('${folder.path}/202001010000$i${demo ? '-demo' : ''}.jsonl')
+            .writeAsStringSync(
+              '{"log":1,"started":"2020-01-01T00:00:$i","demo":$demo}\n',
+            );
       }
-      final log = ShowLog(folder)..begin(demo: true);
+    }
+
+    test('keeps ten logs, letting demos go before real shows', () async {
+      saved(3, demo: true);
+      saved(7, demo: false, from: 20);
+      final log = ShowLog(folder)..begin(demo: false);
       log.add(ShowLogKind.action, 'Armed');
-      final records = await log.records();
-      expect(records.where((r) => r.demo), hasLength(ShowLog.keepDemo));
-      expect(records.where((r) => !r.demo), hasLength(1));
+      var records = await ShowLog(folder).records();
+      expect(records, hasLength(ShowLog.keep));
+      expect(records.where((r) => r.demo), hasLength(2));
+      // With no demos left, the oldest show goes.
+      for (final file in folder.listSync().whereType<File>()) {
+        if (file.path.endsWith('-demo.jsonl')) file.deleteSync();
+      }
+      saved(2, demo: false, from: 40);
+      final next = ShowLog(folder)..begin(demo: true);
+      next.add(ShowLogKind.action, 'Armed');
+      records = await ShowLog(folder).records();
+      expect(records, hasLength(ShowLog.keep));
+      expect(records.where((r) => r.demo), hasLength(1));
+      expect(
+        folder.listSync().map((f) => f.uri.pathSegments.last),
+        isNot(contains('20200101000020.jsonl')),
+      );
+    });
+
+    test('clear deletes saved logs but not the one recording', () async {
+      saved(4, demo: false);
+      final log = ShowLog(folder)..begin(demo: false);
+      log.add(ShowLogKind.action, 'Armed');
+      expect(await log.records(), hasLength(5));
+      await log.clear();
+      final records = await ShowLog(folder).records();
+      expect(records.single.entries.single.text, 'Armed');
+      log.add(ShowLogKind.action, 'Disarmed');
+      expect((await ShowLog(folder).records()).single.entries, hasLength(2));
+    });
+
+    test('nothing is recorded while logs are off', () async {
+      final log = ShowLog(folder, false)..begin(demo: false, radio: 'r');
+      log.add(ShowLogKind.action, 'Armed');
+      expect(log.current, isNull);
+      expect(await log.records(), isEmpty);
+      // Turned on, it starts recording the open connection.
+      log.enabled = true;
+      log.add(ShowLogKind.action, 'Disarmed');
+      expect(log.current!.radio, 'r');
+      expect(log.current!.entries.single.text, 'Disarmed');
+      log.enabled = false;
+      log.add(ShowLogKind.action, 'Armed again');
+      expect((await log.records()).single.entries, hasLength(1));
+      expect(
+        (await SharedPreferences.getInstance()).getBool(ShowLog.enabledKey),
+        isFalse,
+      );
+    });
+
+    test('logs are off until turned on', () async {
+      expect((await ShowLog.open()).enabled, isFalse);
+      SharedPreferences.setMockInitialValues({ShowLog.enabledKey: true});
+      expect((await ShowLog.open()).enabled, isTrue);
     });
 
     test('a storage failure is reported, not thrown', () {
@@ -99,6 +157,69 @@ void main() {
       final rows = record.toCsv().split('\r\n');
       expect(rows.first, 'Time,Modules,Type,Group,Module,Cue,Event');
       expect(rows[1], endsWith(',DEMO,action,,,,"\'=HYPERLINK(""x""), then"'));
+    });
+  });
+
+  group('music shows', () {
+    OutputStatus fired(int sequence) => OutputStatus(
+      armed: true,
+      scriptRunning: false,
+      startupFault: false,
+      driverEnabled: true,
+      cueCount: 24,
+      activeMask: BigInt.zero,
+      lastFireMask: BigInt.one,
+      fireSequence: sequence,
+      lastFireAgeMs: 0,
+      scriptId: 1,
+    );
+
+    List<(ShowLogKind, String, int?, DateTime?)> run(
+      void Function(ScriptTally tally, DateTime start) music,
+    ) {
+      final notes = <(ShowLogKind, String, int?, DateTime?)>[];
+      final tally = ScriptTally(
+        (kind, text, {uid, cue, time}) => notes.add((kind, text, cue, time)),
+      );
+      final start = DateTime(2026, 12, 17, 15, 39, 41);
+      tally.started(
+        1,
+        events: [
+          (1000, BigInt.one),
+          (5000, BigInt.two),
+          (30000, BigInt.from(4)),
+        ],
+        sequence: 0,
+        zero: null,
+        describe: (_, _) => '',
+        musicOffsetMs: 200,
+      );
+      music(tally, start);
+      tally.status(1, fired(2));
+      return notes;
+    }
+
+    test('cues are timed by the music, heard or worked out', () {
+      final notes = run((tally, start) {
+        tally.music(0, start);
+        tally.music(2000, start.add(const Duration(milliseconds: 2050)));
+        tally.music(4000, start.add(const Duration(milliseconds: 4050)));
+      });
+      final fires = notes.where((n) => n.$1 == ShowLogKind.fire).toList();
+      expect(fires.map((n) => n.$3), [1, 2]);
+      // Cue 1 was heard passing; cue 2 is reckoned from the last report.
+      final start = DateTime(2026, 12, 17, 15, 39, 41);
+      expect(fires[0].$4, start.add(const Duration(milliseconds: 1250)));
+      expect(fires[1].$4, start.add(const Duration(milliseconds: 5250)));
+    });
+
+    test('music that jumped leaves the fired cues unknown', () {
+      final notes = run((tally, start) {
+        tally.music(0, start);
+        tally.music(20000, start.add(const Duration(seconds: 2)));
+      });
+      expect(notes.where((n) => n.$1 == ShowLogKind.fire), isEmpty);
+      expect(notes.single.$2, contains('doesn\'t say which'));
     });
   });
 
@@ -311,5 +432,52 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 5));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('clear asks first, and settings turn logs on and off', (
+    tester,
+  ) async {
+    final log = ShowLog(null, false);
+    log.begin(demo: false);
+    log.enabled = true;
+    log.add(ShowLogKind.action, 'Armed, confirmed');
+    log.end();
+    log.begin(demo: false);
+    log.add(ShowLogKind.action, 'Armed, confirmed');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                SettingsPanel(session: null, showLog: log),
+                ShowLogPanel(log: log),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 logs'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('clear-logs')));
+    await tester.tap(find.byKey(const ValueKey('clear-logs')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('keeps recording'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2 logs'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('clear-logs')));
+    await tester.tap(find.byKey(const ValueKey('clear-logs')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-clear-logs')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 log '), findsOneWidget);
+    expect(find.textContaining('Show logs are off'), findsNothing);
+    await tester.ensureVisible(find.byKey(const ValueKey('show-log-enabled')));
+    await tester.tap(find.byKey(const ValueKey('show-log-enabled')));
+    await tester.pumpAndSettle();
+    expect(log.enabled, isFalse);
+    expect(find.textContaining('Show logs are off'), findsOneWidget);
   });
 }

@@ -8,6 +8,7 @@ import 'package:nightfire_controller/controller/show_audio_check.dart';
 import 'package:nightfire_controller/controller/show_checklist.dart';
 import 'package:nightfire_controller/demo/demo_mode.dart';
 import 'package:nightfire_controller/demo/demo_transport.dart';
+import 'package:nightfire_controller/log/show_log.dart';
 import 'package:nightfire_controller/main.dart';
 import 'package:nightfire_controller/scripts/saved_shows.dart';
 import 'package:nightfire_controller/scripts/script_document.dart';
@@ -245,6 +246,51 @@ void main() {
       expect(master().completed, isTrue, reason: master().status);
       expect(master().chaseUnfired, 1, reason: master().status);
       expect(session.demo.modules.any((m) => m.armed), isFalse);
+    }, timeout: const Timeout(Duration(seconds: 40)));
+
+    test('the log times each cue by the music, not when it was read', () async {
+      final log = ShowLog()..begin(demo: true);
+      session.log = log;
+      final script = show(
+        const ShowAudio(on: true, file: '002.wav', delayMs: 200),
+        '#Event Time,Channel,Cue,Description\n'
+        '0.500,1,1,a\n3.000,1,2,b\n30.000,1,3,never\nEND',
+      );
+      expect(await master().uploadScript(script), isTrue);
+      await session.turnKey(true);
+      final started = DateTime.now();
+      expect(
+        await master().startChase(
+          boxUid: box,
+          file: '002.wav',
+          audioOffsetMs: 200,
+        ),
+        isTrue,
+        reason: master().status,
+      );
+      while (master().elapsedMs < 3600) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await master().stopAllAndDisarm();
+      final stopped = DateTime.now();
+      final fires = log.current!.entries
+          .where((e) => e.kind == ShowLogKind.fire)
+          .toList();
+      expect(fires.map((e) => e.cue), [
+        1,
+        2,
+      ], reason: log.current!.entries.map((e) => e.text).join('\n'));
+      int ms(DateTime time) => time.difference(started).inMilliseconds;
+      // Fired at 0.7 s and 3.2 s of music, well before the STOP read them.
+      expect(ms(fires[0].time), inInclusiveRange(600, 1300));
+      expect(
+        fires[1].time.difference(fires[0].time).inMilliseconds,
+        inInclusiveRange(2300, 2700),
+      );
+      expect(
+        stopped.difference(fires[1].time).inMilliseconds,
+        greaterThan(200),
+      );
     }, timeout: const Timeout(Duration(seconds: 40)));
   });
 

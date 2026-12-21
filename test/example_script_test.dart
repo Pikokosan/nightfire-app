@@ -26,4 +26,26 @@ void main() {
     expect(script.events.map((e) => e.timeMs).toSet(), hasLength(19));
     expect(script.events[9].description, 'Pair left, fired with cue 11');
   });
+
+  test('the example positions show parses and fits its music', () {
+    final source = File('docs/examples/positions_show.nfs').readAsStringSync();
+    final script = ScriptDocument.parse('positions_show.nfs', source);
+
+    expect(script.findings.map((f) => f.text), isEmpty);
+    expect(script.name, 'Positions show (24 cues)');
+    expect(script.audio.file, '007.wav');
+    expect(script.events, hasLength(24));
+    expect(
+      script.events.map((e) => e.cue).toSet(),
+      Set.of(List.generate(24, (i) => i + 1)),
+    );
+    expect(script.events.every((e) => e.position.isNotEmpty), isTrue);
+    expect(
+      script.events.every((e) => ScriptEvent.degrees(e.angle) != null),
+      isTrue,
+    );
+    // 007.wav on the bench audio box is 40 s long.
+    expect(script.events.last.timeMs, lessThan(40000));
+    expect(script.events[11].label, 'Shell, pair with cue 13 • Left • -20°');
+  });
 }

@@ -1,0 +1,28 @@
+#Trigger Channel,#Trigger Button,#AudioBox Filename,#Cue Delay,#Script Name
+1,1,007.wav,0,Positions show (24 cues)
+#Event Time,#Channel,#Cue,#Description,#Position,#Angle
+00:00.000,1,1,Opening salute,Centre,0
+00:02.000,1,2,Comet,Left,-15
+00:02.000,1,3,Comet,Right,15
+00:05.000,1,4,Mine,Left-centre,-10
+00:06.000,1,5,Mine,Right-centre,10
+00:09.000,1,6,Fan sweep 1 of 5,Left,-40
+00:09.250,1,7,Fan sweep 2 of 5,Left-centre,-20
+00:09.500,1,8,Fan sweep 3 of 5,Centre,0
+00:09.750,1,9,Fan sweep 4 of 5,Right-centre,20
+00:10.000,1,10,Fan sweep 5 of 5,Right,40
+00:14.000,1,11,Shell,Centre,0
+00:17.000,1,12,"Shell, pair with cue 13",Left,-20
+00:17.000,1,13,"Shell, pair with cue 12",Right,20
+00:21.500,1,14,Cake,Front left,-30
+00:21.500,1,15,Cake,Front right,30
+00:25.000,1,16,Mine,Centre,0
+00:28.000,1,17,Sweep back 1 of 5,Right,40
+00:28.250,1,18,Sweep back 2 of 5,Right-centre,20
+00:28.500,1,19,Sweep back 3 of 5,Centre,0
+00:28.750,1,20,Sweep back 4 of 5,Left-centre,-20
+00:29.000,1,21,Sweep back 5 of 5,Left,-40
+00:33.000,1,22,Finale,Left,-30
+00:33.000,1,23,Finale,Right,30
+00:35.000,1,24,Closing salute,Centre,0
+END

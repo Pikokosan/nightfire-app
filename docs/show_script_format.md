@@ -4,9 +4,14 @@ A show script is a text file that says which cue fires when. Load it on the
 app's **Scripts** page. It follows the COBRA script layout, so a COBRA export
 loads as it is.
 
-The example [`examples/bench_show.nfs`](examples/bench_show.nfs) is a 62-second
-show for one field module (group 1, 24 cues). `test/example_script_test.dart`
-checks that it loads with no findings.
+Two examples, each for one field module (group 1, 24 cues):
+
+- [`examples/bench_show.nfs`](examples/bench_show.nfs): a 62-second show.
+- [`examples/positions_show.nfs`](examples/positions_show.nfs): a 35-second show to
+  `007.wav` on the audio box, with a [position](#position) and an [angle](#angle) for
+  every cue.
+
+`test/example_script_test.dart` checks that both load with no findings.
 
 ## File types
 
@@ -85,7 +90,9 @@ name COBRA uses) with the file's name on the audio box's SD card:
 
 The header row must start with `#Event Time`. Its second and third cells must
 be `Channel` and `Cue` (with or without `#`, in any case). The fourth is the
-description column, under any name. More columns are allowed and ignored.
+description column, under any name. After it can come `#Position` and `#Angle`
+columns (see [Position](#position) and [Angle](#angle)). Any other columns are
+allowed and ignored.
 
 Each row after the header is one cue:
 
@@ -94,7 +101,9 @@ Each row after the header is one cue:
 | **Event Time** | When the cue fires, from the start of the show | See [Times](#times). Must not be earlier than the row above |
 | **Channel** | Which module fires it: the module's **group** number | 0–65535. Exactly one discovered field module must have this group |
 | **Cue** | Which output on that module | 1–64, and no more than the module's cue count (24 on the bench module) |
-| **Description** | A label for people, such as the effect or its position | Any text. Shown in the app; never sent to a module |
+| **Description** | A label for people, such as the effect | Any text. Shown in the app; never sent to a module |
+| **Position** (optional) | Where the cue is on the site, such as `Left rack` | Any text, or blank. Shown in the app; never sent to a module |
+| **Angle** (optional) | How far the cue leans from straight up, in degrees | A number from -90 to 90, or blank. Shown in the app; never sent to a module |
 
 ### Times
 
@@ -132,6 +141,49 @@ line break, and write a double quote inside it as `""`:
 00:35.000,1,10,"Pair left, fired with cue 11"
 00:36.000,1,12,"The ""big"" one"
 ```
+
+### Position
+
+Add a `#Position` column to say where each cue is set up, so the crew can find it:
+
+```csv
+#Event Time,#Channel,#Cue,#Description,#Position
+00:02.000,1,2,Comet,Left
+00:02.000,1,3,Comet,Right
+00:21.500,1,14,Cake,Front left
+```
+
+- It is found by its name (`Position`, with or without `#`, in any case), anywhere after
+  the description column. Other columns can sit between them.
+- A blank cell, or no column at all, means no position. Scripts without it load as before.
+- Quote a position with a comma in it, the same as a description.
+- In the Script Editor, each cue picks its position from a list. **Edit positions**
+  adds and removes names on that list, which is kept in the editor for every show.
+  Taking a name off the list leaves cues that already use it as they are.
+- The app shows it on the Scripts page under each cue, after the description in the
+  runner's **Next** line and the timeline, and in the show log with each fired cue.
+
+### Angle
+
+Add an `#Angle` column to say how each cue is aimed, so the crew can set the racks:
+
+```csv
+#Event Time,#Channel,#Cue,#Description,#Position,#Angle
+00:09.000,1,6,Fan sweep 1 of 5,Left,-40
+00:09.500,1,8,Fan sweep 3 of 5,Centre,0
+00:10.000,1,10,Fan sweep 5 of 5,Right,40
+```
+
+- Degrees from straight up, seen from the audience: `0` is straight up, a negative
+  angle leans left and a positive angle leans right. `-90` and `90` are flat.
+- Decimals are allowed, and so is a degree sign (`22.5`, `30°`).
+- Anything that isn't a number from -90 to 90 is a warning, not an error: the show
+  still loads and runs, and the cell is shown as written.
+- It is found by its name (`Angle`, with or without `#`, in any case), anywhere after
+  the description column, in either order with Position. A blank cell, or no
+  column at all, means no angle.
+- The app shows it as `Angle: -40°` under each cue on the Scripts page, and after the
+  description and position in the runner, the timeline and the show log.
 
 ## END
 

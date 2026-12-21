@@ -25,10 +25,38 @@ class ScriptEvent {
     this.timeMs,
     this.channel,
     this.cue,
-    this.description,
-  );
+    this.description, {
+    this.position = '',
+    this.angle = '',
+  });
   final int line, timeMs, channel, cue;
   final String time, description;
+
+  /// Where the cue is on the site, such as "Left rack", from the optional
+  /// Position column. For people only; never sent to a module.
+  final String position;
+
+  /// How far the cue leans from straight up, in degrees, from the optional
+  /// Angle column: 0 is straight up, negative leans left, positive right.
+  /// For people only; never sent to a module.
+  final String angle;
+
+  /// [angle] with a degree sign, such as "-30°"; as written when it is not a
+  /// number, and empty when there is none.
+  String get angleText => double.tryParse(angle) == null ? angle : '$angle°';
+
+  /// The description, position and angle together, for one line.
+  String get label => [
+    description,
+    position,
+    angleText,
+  ].where((text) => text.isNotEmpty).join(' • ');
+
+  /// The angle in degrees, if it is a number from -90 to 90.
+  static double? degrees(String angle) {
+    final value = double.tryParse(angle.replaceFirst('°', '').trim());
+    return value == null || value < -90 || value > 90 ? null : value;
+  }
 
   /// "1:05.0".
   static String clock(int ms) =>
@@ -91,6 +119,7 @@ class ScriptDocument {
     String? audioFile, cueDelay;
     var auxiliary = 0;
     var eventHeader = false;
+    int? positionColumn, angleColumn;
     var ended = false;
     List<String>? triggerHeader;
     var previousTime = -1;
@@ -128,6 +157,17 @@ class ScriptDocument {
           );
         }
         eventHeader = true;
+        // Found by name, anywhere after the description.
+        int? named(String name) {
+          final index = cells.indexWhere(
+            (cell) => cell.replaceFirst('#', '').trim().toLowerCase() == name,
+            4,
+          );
+          return index < 0 ? null : index;
+        }
+
+        positionColumn = named('position');
+        angleColumn = named('angle');
         triggerHeader = null;
         continue;
       }
@@ -217,7 +257,30 @@ class ScriptDocument {
           ),
         );
       }
-      events.add(ScriptEvent(line, cells[0], time, channel, cue, cells[3]));
+      String cell(int? column) =>
+          column != null && column < cells.length ? cells[column].trim() : '';
+      final angle = cell(angleColumn);
+      if (angle.isNotEmpty && ScriptEvent.degrees(angle) == null) {
+        findings.add(
+          ScriptFinding(
+            'Angle "$angle" is not a number of degrees from -90 to 90.',
+            line: line,
+            error: false,
+          ),
+        );
+      }
+      events.add(
+        ScriptEvent(
+          line,
+          cells[0],
+          time,
+          channel,
+          cue,
+          cells[3],
+          position: cell(positionColumn),
+          angle: angle,
+        ),
+      );
       if (events.length > 10000) {
         throw const FormatException('Script exceeds 10,000 cue events.');
       }

@@ -558,7 +558,7 @@ class _ScriptsPanelState extends State<ScriptsPanel> {
                   '${row.event.time} • Channel ${row.event.channel} / Cue ${row.event.cue}',
                 ),
                 subtitle: Text(
-                  'Line ${row.event.line}${row.moduleId == null ? '' : ' • ${row.moduleId}'}\n${row.event.description}\n${row.status}${row.measuredAt == null ? '' : '\nMeasured: ${row.measuredAt!.toLocal().toString().split('.').first} • saved snapshot'}',
+                  'Line ${row.event.line}${row.moduleId == null ? '' : ' • ${row.moduleId}'}\n${row.event.description}${row.event.position.isEmpty ? '' : '\nPosition: ${row.event.position}'}${row.event.angle.isEmpty ? '' : '\nAngle: ${row.event.angleText}'}\n${row.status}${row.measuredAt == null ? '' : '\nMeasured: ${row.measuredAt!.toLocal().toString().split('.').first} • saved snapshot'}',
                 ),
               ),
             ),

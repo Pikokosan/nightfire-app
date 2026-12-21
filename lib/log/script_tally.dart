@@ -10,7 +10,13 @@ typedef TallyNote = void Function(
 });
 
 class _Run {
-  _Run(this.events, this.sequence, this.zero, this.describe);
+  _Run(
+    this.events,
+    this.sequence,
+    this.zero,
+    this.describe, [
+    this.musicOffsetMs,
+  ]);
   final List<(int, BigInt)> events;
   final int sequence;
 
@@ -18,6 +24,55 @@ class _Run {
   final DateTime? zero;
   final String Function(int timeMs, int cue) describe;
   bool manualFire = false;
+
+  /// Set when the run follows the music: each event fires once the music
+  /// reaches its time plus this.
+  final int? musicOffsetMs;
+
+  /// When the music reached each event, by index, as first heard.
+  final times = <int, DateTime>{};
+
+  /// The last music position heard, and when.
+  (int, DateTime)? lastMusic;
+
+  /// False once the music was heard somewhere its clock doesn't explain,
+  /// so it may have jumped over or back to some cues.
+  bool steady = true;
+
+  /// How far the box's position may stray from the clock between reports.
+  static const _drift = 750;
+
+  void heard(int positionMs, DateTime at) {
+    final offset = musicOffsetMs;
+    if (offset == null) return;
+    final last = lastMusic;
+    if (last != null) {
+      final expected = last.$1 + at.difference(last.$2).inMilliseconds;
+      if ((positionMs - expected).abs() > _drift) steady = false;
+    }
+    lastMusic = (positionMs, at);
+    for (var index = 0; index < events.length; index++) {
+      final due = events[index].$1 + offset;
+      if (due > positionMs) break;
+      times.putIfAbsent(
+        index,
+        () => at.subtract(Duration(milliseconds: positionMs - due)),
+      );
+    }
+  }
+
+  /// When event [index] fired, as near as the run can tell.
+  DateTime? timeOf(int index) {
+    final time = events[index].$1;
+    final start = zero;
+    if (start != null) return start.add(Duration(milliseconds: time));
+    final heard = times[index];
+    if (heard != null) return heard;
+    final last = lastMusic;
+    final offset = musicOffsetMs;
+    if (last == null || offset == null) return null;
+    return last.$2.add(Duration(milliseconds: time + offset - last.$1));
+  }
 }
 
 /// Works out which script cues fired, for the show log. A module counts its
@@ -52,7 +107,16 @@ class ScriptTally {
     required int sequence,
     required DateTime? zero,
     required String Function(int timeMs, int cue) describe,
-  }) => _open[uid] = _Run(events, sequence, zero, describe);
+    int? musicOffsetMs,
+  }) => _open[uid] = _Run(events, sequence, zero, describe, musicOffsetMs);
+
+  /// The music was at [positionMs] at [at]. Runs that follow the music time
+  /// their cues from this, since the modules fire on the music's position.
+  void music(int positionMs, DateTime at) {
+    for (final run in _open.values) {
+      run.heard(positionMs, at);
+    }
+  }
 
   /// A manual fire also counts, so the script's share can't be told apart.
   void manualFire(int uid) => _open[uid]?.manualFire = true;
@@ -72,8 +136,9 @@ class ScriptTally {
       );
       return;
     }
-    if (run.zero == null && fired < total) {
+    if (run.zero == null && fired < total && !run.steady) {
       // The music can jump, so the fired events need not be the first ones.
+      // Played straight through, they are.
       _note(
         ShowLogKind.warning,
         'Fired $fired of $total scheduled events; the module doesn\'t say '
@@ -82,7 +147,8 @@ class ScriptTally {
       );
       return;
     }
-    for (final (time, mask) in run.events.take(fired)) {
+    for (var index = 0; index < fired; index++) {
+      final (time, mask) = run.events[index];
       for (final cue in cuesOf(mask)) {
         final description = run.describe(time, cue);
         _note(
@@ -90,7 +156,7 @@ class ScriptTally {
           'Fired by the script${description.isEmpty ? '' : ': $description'}',
           uid: uid,
           cue: cue,
-          time: run.zero?.add(Duration(milliseconds: time)),
+          time: run.timeOf(index),
         );
       }
     }

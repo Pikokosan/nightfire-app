@@ -99,6 +99,35 @@ class _ShowLogPanelState extends State<ShowLogPanel> {
     }
   }
 
+  Future<void> _clear() async {
+    final keepsCurrent = widget.log.current != null;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Clear show logs?'),
+        content: Text(
+          'Every saved log is deleted from this device. This can\'t be '
+          'undone.${keepsCurrent ? ' The log of this connection keeps '
+                    'recording.' : ''}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm-clear-logs'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    await widget.log.clear();
+    await _load();
+  }
+
   static String _count(int count, String noun) =>
       '$count $noun${count == 1 ? '' : 's'}';
 
@@ -260,6 +289,15 @@ class _ShowLogPanelState extends State<ShowLogPanel> {
           'means the module switched its output on, not that the firework lit.',
         ),
         const SizedBox(height: 12),
+        if (!widget.log.enabled)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Show logs are off, so nothing new is recorded. Turn on Keep '
+              'show logs in Settings.',
+              style: TextStyle(color: Colors.amber),
+            ),
+          ),
         if (widget.log.storageError case final error?)
           Text(
             'The log could not be saved on this device: $error',
@@ -281,7 +319,24 @@ class _ShowLogPanelState extends State<ShowLogPanel> {
               'No logs yet. One starts when you arm, fire or send a script.',
             ),
           )
-        else
+        else ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${_count(records.length, 'log')} • the last '
+                  '${ShowLog.keep} are kept',
+                ),
+              ),
+              TextButton.icon(
+                key: const ValueKey('clear-logs'),
+                // A dialog would cover the STOP button.
+                onPressed: widget.exportBlocked ? null : _clear,
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Clear'),
+              ),
+            ],
+          ),
           for (final record in records)
             Card(
               child: ListTile(
@@ -296,6 +351,7 @@ class _ShowLogPanelState extends State<ShowLogPanel> {
                 }),
               ),
             ),
+        ],
       ],
     );
   }

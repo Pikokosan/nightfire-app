@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../settings/app_storage.dart';
 
@@ -199,12 +201,43 @@ class ShowLogRecord {
 /// that arms and fires: a storage failure only sets [storageError].
 class ShowLog extends ChangeNotifier {
   /// Without a [directory] the log lasts until the app closes.
-  ShowLog([this.directory]);
+  ShowLog([this.directory, this._enabled = true]);
   final Directory? directory;
 
-  /// Oldest records go first. Demos are counted apart so that playing with
-  /// the demo never pushes out a real show.
-  static const keepReal = 200, keepDemo = 20;
+  /// At most this many records are kept. The oldest demo goes first, so
+  /// playing with the demo never pushes out a real show while a demo is left.
+  static const keep = 10;
+
+  /// Whether logs are kept at all. Saved on this device; off until turned on.
+  static const enabledKey = 'show_log_enabled_v1';
+  bool _enabled;
+  bool get enabled => _enabled;
+  set enabled(bool on) {
+    if (_enabled == on) return;
+    _enabled = on;
+    if (on) {
+      // Starts recording the connection already open, if there is one.
+      if (_connection case (final demo, final radio)) {
+        _start(demo: demo, radio: radio);
+      }
+    } else {
+      final connection = _connection;
+      end();
+      _connection = connection;
+    }
+    notifyListeners();
+    unawaited(_saveEnabled());
+  }
+
+  Future<void> _saveEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(enabledKey, _enabled);
+    } catch (_) {}
+  }
+
+  /// The connection open now, so turning logs on can start recording it.
+  (bool, String)? _connection;
 
   String? storageError;
   ShowLogRecord? _current;
@@ -215,16 +248,35 @@ class ShowLog extends ChangeNotifier {
   final _closed = <String, ShowLogRecord>{};
 
   static Future<ShowLog> open() async {
+    var enabled = false;
     try {
-      return ShowLog(await appFolder('show_logs'));
+      final prefs = await SharedPreferences.getInstance();
+      enabled = prefs.getBool(enabledKey) ?? false;
+    } catch (_) {}
+    try {
+      return ShowLog(await appFolder('show_logs'), enabled);
     } catch (error) {
-      return ShowLog()..storageError = '$error';
+      return ShowLog(null, enabled)..storageError = '$error';
     }
   }
 
   void begin({required bool demo, String radio = ''}) {
     end();
-    final now = DateTime.now();
+    _connection = (demo, radio);
+    if (_enabled) _start(demo: demo, radio: radio);
+  }
+
+  /// When the last record started. Each record's id is its start time, so
+  /// two records begun in the same instant are kept a microsecond apart.
+  static DateTime? _lastStart;
+
+  void _start({required bool demo, required String radio}) {
+    var now = DateTime.now();
+    final last = _lastStart;
+    if (last != null && !now.isAfter(last)) {
+      now = last.add(const Duration(microseconds: 1));
+    }
+    _lastStart = now;
     final id =
         '${now.toUtc().toIso8601String().replaceAll(RegExp('[^0-9]'), '')}'
         '${demo ? '-demo' : ''}';
@@ -240,6 +292,7 @@ class ShowLog extends ChangeNotifier {
       ]);
     }
     _current = null;
+    _connection = null;
     if (_saving) {
       _saving = false;
       notifyListeners();
@@ -272,7 +325,7 @@ class ShowLog extends ChangeNotifier {
       _write(record, [jsonEncode(entry.toJson())]);
     } else if (keep) {
       _saving = true;
-      _prune(record.demo);
+      _prune();
       _write(record, [
         record._header(),
         for (final entry in record._entries) jsonEncode(entry.toJson()),
@@ -301,21 +354,40 @@ class ShowLog extends ChangeNotifier {
         file.uri.pathSegments.last.replaceFirst('.jsonl', ''),
   ]..sort();
 
-  /// Makes room for one more record of this sort.
-  void _prune(bool demo) {
+  /// Makes room for one more record: oldest demos first, then oldest shows.
+  void _prune() {
     try {
       final ids = directory == null
           ? (_closed.keys.toList()..sort())
           : _savedIds();
-      final same = ids.where((id) => id.endsWith('-demo') == demo).toList();
-      final extra = same.length + 1 - (demo ? keepDemo : keepReal);
-      for (final id in same.take(extra.clamp(0, same.length))) {
+      final order = [
+        ...ids.where((id) => id.endsWith('-demo')),
+        ...ids.where((id) => !id.endsWith('-demo')),
+      ];
+      final extra = ids.length + 1 - keep;
+      for (final id in order.take(extra.clamp(0, order.length))) {
         _closed.remove(id);
         if (directory != null) _file(id).deleteSync();
       }
     } catch (error) {
       storageError = '$error';
     }
+  }
+
+  /// Deletes every saved record. The one being recorded now carries on.
+  Future<void> clear() async {
+    final keepId = current?.id;
+    _closed.removeWhere((id, _) => id != keepId);
+    if (directory != null) {
+      try {
+        for (final id in _savedIds()) {
+          if (id != keepId) await _file(id).delete();
+        }
+      } catch (error) {
+        storageError = '$error';
+      }
+    }
+    notifyListeners();
   }
 
   /// Every kept record, newest first, the current one included.

@@ -222,4 +222,69 @@ void main() {
     );
     expect(report.events.length, 1);
   });
+
+  test('a Position column is read by name, after the description', () {
+    final script = ScriptDocument.parse(
+      'p.nfs',
+      '#Event Time,#Channel,#Cue,#Description,#Rack,position\n'
+          '1.0,1,1,Comet,R2,Left\n'
+          '2.0,1,2,,R2,"Front, right"\n'
+          '3.0,1,3,Mine,R2\n'
+          'END',
+    );
+    expect(script.findings, isEmpty);
+    expect(script.events.map((e) => e.position), ['Left', 'Front, right', '']);
+    expect(script.events.map((e) => e.label), [
+      'Comet • Left',
+      'Front, right',
+      'Mine',
+    ]);
+  });
+
+  test('an Angle column is read by name, in either order with Position', () {
+    final script = ScriptDocument.parse(
+      'a.nfs',
+      '#Event Time,#Channel,#Cue,#Description,angle,#Position\n'
+          '1.0,1,1,Comet,-30,Left\n'
+          '2.0,1,2,Comet, 22.5 ,\n'
+          '3.0,1,3,Mine,45°,Right\n'
+          '4.0,1,4,Mine,,Centre\n'
+          'END',
+    );
+    expect(script.findings, isEmpty);
+    expect(script.events.map((e) => e.angle), ['-30', '22.5', '45°', '']);
+    expect(script.events.map((e) => e.label), [
+      'Comet • Left • -30°',
+      'Comet • 22.5°',
+      'Mine • Right • 45°',
+      'Mine • Centre',
+    ]);
+  });
+
+  test('an angle that is not -90 to 90 degrees is a warning', () {
+    final script = ScriptDocument.parse(
+      'a.nfs',
+      '#Event Time,#Channel,#Cue,#Description,#Angle\n'
+          '1.0,1,1,Comet,95\n'
+          '2.0,1,2,Comet,steep\n'
+          '3.0,1,3,Comet,-90\n'
+          'END',
+    );
+    expect(script.findings.where((f) => f.error), isEmpty);
+    expect(script.findings.map((f) => f.text), [
+      'Line 2: Angle "95" is not a number of degrees from -90 to 90.',
+      'Line 3: Angle "steep" is not a number of degrees from -90 to 90.',
+    ]);
+    expect(script.events, hasLength(3));
+    expect(script.events[1].label, 'Comet • steep');
+  });
+
+  test('without a Position column every position is blank', () {
+    final script = ScriptDocument.parse(
+      'p.nfs',
+      '${header}1.0,1,1,Position\nEND',
+    );
+    expect(script.events.single.description, 'Position');
+    expect(script.events.single.position, isEmpty);
+  });
 }

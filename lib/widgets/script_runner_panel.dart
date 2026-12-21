@@ -270,7 +270,7 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
               next == null
                   ? (script == null ? '' : 'No events left')
                   : 'Next: ${formatScriptTime(next.timeMs)} • group ${next.channel} cue ${next.cue}'
-                        '${next.description.isEmpty ? '' : ' • ${next.description}'}',
+                        '${next.label.isEmpty ? '' : ' • ${next.label}'}',
             ),
             if (paused && master!.skippedOnPause > 0)
               Text(

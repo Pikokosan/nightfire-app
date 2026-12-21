@@ -922,6 +922,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                     const SizedBox(height: 16),
                     SettingsPanel(
                       session: session,
+                      showLog: _log,
                       demoMode: demo != null,
                       onDemoModeChanged: _canChangeDemo ? _setDemo : null,
                     ),

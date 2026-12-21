@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import '../controller/radio_session.dart';
+import '../log/show_log.dart';
 import 'auto_open_setting.dart';
 import 'fire_pulse_setting.dart';
 import 'led_brightness_setting.dart';
@@ -15,8 +16,10 @@ class SettingsPanel extends StatelessWidget {
     this.showAutoConnect,
     this.demoMode = false,
     this.onDemoModeChanged,
+    this.showLog,
   });
   final RadioSession? session;
+  final ShowLog? showLog;
 
   /// Only Android reports the radio being plugged in. Overridden in tests.
   final bool? showAutoConnect;
@@ -64,6 +67,25 @@ class SettingsPanel extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         FirePulseSetting(session: session),
+        if (showLog case final log?) ...[
+          const SizedBox(height: 24),
+          Text('Show log', style: Theme.of(context).textTheme.titleLarge),
+          ListenableBuilder(
+            listenable: log,
+            builder: (context, _) => SwitchListTile(
+              key: const ValueKey('show-log-enabled'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Keep show logs'),
+              subtitle: const Text(
+                'Record what was armed, sent and fired on each connection, '
+                'and what went wrong. The last ${ShowLog.keep} logs are kept '
+                'on this device.',
+              ),
+              value: log.enabled,
+              onChanged: (on) => log.enabled = on,
+            ),
+          ),
+        ],
         const SizedBox(height: 24),
         Text('Command module', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 4),
