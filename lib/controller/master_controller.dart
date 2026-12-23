@@ -19,6 +19,266 @@ class MasterController {
   bool stopping = false;
   int stepIndex = 0;
 
+  /// The cues the last step fired, for the step screen.
+  List<ScriptEvent> lastStep = const [];
+
+  /// The script's cues in the step [index], in script order; empty past the
+  /// end. A step is every cue at one script time, on every module.
+  List<ScriptEvent> stepEvents([int? index]) {
+    final times = eventTimes, at = index ?? stepIndex;
+    final script = document;
+    if (script == null || at < 0 || at >= times.length) return const [];
+    return [
+      for (final event in script.events)
+        if (event.timeMs == times[at] && !isHeld(event)) event,
+    ];
+  }
+
+  /// Positions whose cues must not fire, by [positionKey]. Kept through a
+  /// disconnect: a position stays held until the operator releases it.
+  final held = <String>{};
+
+  /// The modules' script no longer matches [held], so it has to be sent again
+  /// before another start.
+  bool resend = false;
+
+  /// Cues were dropped from the script the modules hold, in this run.
+  bool _heldLive = false;
+
+  /// Keeps the script heartbeat off the module reply slot during a hold.
+  bool _holding = false;
+
+  /// "Left" and "left " are one place: holding one must hold the other.
+  static String positionKey(String position) => position.trim().toLowerCase();
+
+  bool isHeld(ScriptEvent event) =>
+      event.position.isNotEmpty && held.contains(positionKey(event.position));
+
+  /// [script]'s positions in script order, with how many cues each has.
+  static List<({String name, int cues})> positionsOf(ScriptDocument script) {
+    final names = <String, String>{}, counts = <String, int>{};
+    for (final event in script.events) {
+      if (event.position.isEmpty) continue;
+      final key = positionKey(event.position);
+      names.putIfAbsent(key, () => event.position);
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return [
+      for (final MapEntry(:key, :value) in names.entries)
+        (name: value, cues: counts[key]!),
+    ];
+  }
+
+  /// Once armed or under way, a hold has to reach the modules, and there is no
+  /// release: a cue that was held can't come back part-way through a show.
+  bool get holdsAreLive => armed.isNotEmpty || running || stepping || paused;
+
+  bool _uses(String key) =>
+      document?.events.any((e) => positionKey(e.position) == key) == true;
+
+  /// The cues at [key] on module [uid], in the script it was sent.
+  BigInt _positionMask(int uid, String key) {
+    final group = session.modules[uid]?.group;
+    return document!.events
+        .where((e) => e.channel == group && positionKey(e.position) == key)
+        .fold(BigInt.zero, (mask, e) => mask | (BigInt.one << (e.cue - 1)));
+  }
+
+  /// What needs a firmware update before [position] can be held once armed,
+  /// or null.
+  String? holdBlocked(String position) {
+    final key = positionKey(position);
+    if (!_uses(key)) return null;
+    final old = [
+      if (!bridgeSupportsHold(session.values['Firmware']))
+        'the radio (usb-master-0.4.8)',
+      for (final uid in uploaded.keys)
+        if (_positionMask(uid, key) != BigInt.zero &&
+            !moduleSupportsHold(
+              session.modules[uid]?.info['App'],
+              session.modules[uid]?.info['Firmware'],
+            ))
+          '${session.modules[uid]?.id ?? uid} (field-module 0.3.9)',
+    ];
+    return old.isEmpty
+        ? null
+        : 'Holding a position once armed needs newer firmware on '
+              '${old.join(', ')}';
+  }
+
+  /// Keeps every cue at [position] from firing while the rest of the show
+  /// goes on. Before arming its cues are left out of the next send. After
+  /// that each module drops them and says so; if one can't confirm it,
+  /// everything stops.
+  Future<bool> holdPosition(String position) async {
+    final key = positionKey(position);
+    if (key.isEmpty || session.busy || stopping) return false;
+    if (held.contains(key)) return true;
+    if (holdsAreLive && _uses(key)) return _holdLive(position, key);
+    held.add(key);
+    if (_uses(key)) resend = true;
+    session._note(ShowLogKind.action, 'Position held: $position');
+    session.notifyListeners();
+    return true;
+  }
+
+  /// Lets [position] fire again, once the script has been sent again.
+  bool releasePosition(String position) {
+    final key = positionKey(position);
+    if (session.busy || stopping || holdsAreLive || !held.remove(key)) {
+      return false;
+    }
+    if (_uses(key)) resend = true;
+    session._note(ShowLogKind.action, 'Position released: $position');
+    session.notifyListeners();
+    return true;
+  }
+
+  static const holdAttempts = 2;
+  static const holdTimeout = Duration(milliseconds: 1500);
+
+  /// The cues module [uid] says it has dropped. Safe to repeat.
+  Future<BigInt> _dropCues(int uid, BigInt mask, int epoch) async {
+    for (var attempt = 1; ; attempt++) {
+      _check(epoch);
+      try {
+        final reply = await session._queryModule(
+          uid,
+          0x7e,
+          0x7e,
+          frame: scriptHold(uid, scriptId!, mask),
+          timeout: holdTimeout,
+        );
+        _check(epoch);
+        if (reply.data.length != 10 ||
+            readUnsigned(reply.data, 0, 2) != scriptId) {
+          throw StateError('Module did not confirm the hold');
+        }
+        return reply.data
+            .skip(2)
+            .fold<BigInt>(
+              BigInt.zero,
+              (value, byte) => (value << 8) | BigInt.from(byte),
+            );
+      } on TimeoutException {
+        if (attempt >= holdAttempts) rethrow;
+      }
+    }
+  }
+
+  Future<bool> _holdLive(String position, String key) => _operation(
+    'Hold $position',
+    (epoch) async {
+      if (holdBlocked(position) case final reason?) throw StateError(reason);
+      session._note(ShowLogKind.action, 'Position held: $position');
+      final times = eventTimes;
+      final stepAt = stepIndex < times.length ? times[stepIndex] : null;
+      held.add(key);
+      _heldLive = true;
+      _holding = true;
+      try {
+        while (_heartbeatBusy) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        for (final uid in uploaded.keys.toList()) {
+          final mask = _positionMask(uid, key);
+          if (mask == BigInt.zero) continue;
+          final before = uploaded[uid]!;
+          final dropped = await _dropCues(uid, mask, epoch);
+          final after = withoutCues(before, dropped);
+          // In a run the module may have gone past some already. Otherwise
+          // none may be left.
+          if (!running && after.any((e) => e.$2 & mask != BigInt.zero)) {
+            throw StateError('Module still holds cues at $position');
+          }
+          final now = before.fold(BigInt.zero, (m, e) => m | e.$2) & dropped;
+          tally.held(uid, dropped);
+          if (after.isEmpty) {
+            uploaded.remove(uid);
+          } else {
+            uploaded[uid] = after;
+          }
+          final info = session.modules[uid]!.info;
+          session.modules[uid]!.info = {
+            ...info,
+            if (info['Script'] case final script?)
+              'Script': script.replaceFirst(
+                RegExp(r'entries=\d+'),
+                'entries=${after.length}',
+              ),
+          };
+          session._note(
+            ShowLogKind.warning,
+            now == BigInt.zero
+                ? 'Nothing left to hold at $position'
+                : 'Held at $position, will not fire: '
+                      '${cueList(ScriptTally.cuesOf(now))}. Treat as live.',
+            uid: uid,
+          );
+        }
+      } catch (_) {
+        if (!interrupted) {
+          await emergencyStop('$position could not be held on every module');
+        }
+        rethrow;
+      } finally {
+        _holding = false;
+      }
+      final left = eventTimes;
+      stepIndex = stepAt == null
+          ? left.length
+          : left.where((time) => time < stepAt).length;
+      final resumeAt = pausedAtMs;
+      if (left.isEmpty ||
+          (resumeAt != null && left.every((time) => time < resumeAt))) {
+        await _nothingLeft(epoch);
+      } else if (stepping && stepIndex >= left.length) {
+        stepping = false;
+        completed = true;
+        session._note(ShowLogKind.action, 'Step mode finished: no steps left');
+      }
+    },
+  );
+
+  /// Holds took every cue that was still to come: the show is over, so it
+  /// ends the way a finished one does.
+  Future<void> _nothingLeft(int epoch) async {
+    if (running) await _haltScript(epoch);
+    running = false;
+    stepping = false;
+    pausedAtMs = null;
+    completed = true;
+    final box = chase;
+    _endChase();
+    session._note(
+      ShowLogKind.action,
+      'Script finished: every cue left is held',
+    );
+    try {
+      await _disarmEverything(epoch);
+    } catch (_) {
+      await emergencyStop();
+      rethrow;
+    }
+    resend = true;
+    if (box != null) {
+      await _ack(box.uid, 0x7b, epoch, const [], audioStop(box.uid, box.track));
+    }
+  }
+
+  /// A module that had finished keeps the cues it fired, held or not, so a
+  /// run with holds never starts over on the script the modules have. A
+  /// paused one goes on after them.
+  void _endHolds() {
+    if (!_heldLive || paused) return;
+    _heldLive = false;
+    resend = true;
+  }
+
+  static String _cues(List<ScriptEvent> events) => events
+      .map((event) => 'group ${event.channel} cue ${event.cue}')
+      .join(', ');
+
   /// Script time a paused run resumes from; null unless paused.
   int? pausedAtMs;
 
@@ -147,6 +407,7 @@ class MasterController {
     uploaded.clear();
     _scriptStartSequence.clear();
     document = null;
+    resend = _heldLive = false;
     scriptId = null;
     running = false;
     stepping = false;
@@ -191,9 +452,8 @@ class MasterController {
       lastError = null;
       return true;
     } catch (error) {
-      status = '$label unconfirmed: $error';
-      lastError =
-          '$label not confirmed: ${error is StateError ? error.message : error}';
+      status = '$label unconfirmed: ${_reason(error)}';
+      lastError = '$label not confirmed: ${_reason(error)}';
       session._note(ShowLogKind.error, lastError!, uid: uid, cue: cue);
       return false;
     } finally {
@@ -301,13 +561,39 @@ class MasterController {
       throw StateError('Discover this module before arming');
     }
     armed.remove(uid);
-    await _ack(uid, 0x10, epoch);
-    final output = await _outputStatus(uid, epoch);
-    if (!output.armed || !output.driverEnabled || output.startupFault) {
-      throw StateError('Field output hardware did not confirm ARM');
+    try {
+      await _ack(uid, 0x10, epoch);
+      final output = await _outputStatus(uid, epoch);
+      if (!output.armed || !output.driverEnabled || output.startupFault) {
+        throw StateError('Field output hardware did not confirm ARM');
+      }
+    } on TimeoutException {
+      _check(epoch);
+      throw StateError('no reply, so it may be armed. Press Disarm');
+    } on ModuleRejection catch (rejection) {
+      if (rejection.command != 0x10) rethrow;
+      throw StateError(await _armRefusal(uid, epoch, rejection));
     }
     armed.add(uid);
     session._note(ShowLogKind.action, ShowLogRecord.armed, uid: uid);
+  }
+
+  /// Why a module refused ARM. Field firmware sends the same code (4) for a
+  /// startup fault and for a low arm voltage; its output status tells which.
+  Future<String> _armRefusal(
+    int uid,
+    int epoch,
+    ModuleRejection rejection,
+  ) async {
+    if (rejection.code != 4) return rejection.message;
+    try {
+      return (await _outputStatus(uid, epoch)).startupFault
+          ? 'refused, it has an output fault since it started'
+          : 'refused, its arm voltage is too low. Check its battery and wiring';
+    } catch (_) {
+      _check(epoch);
+      return 'refused, because of an output fault or a low arm voltage';
+    }
   }
 
   /// DISARM is safe to repeat, so a lost packet or ACK is retried (like
@@ -317,6 +603,7 @@ class MasterController {
 
   Future<void> _disarmOne(int uid, int epoch) async {
     armed.remove(uid);
+    _endHolds();
     _clearFired(uid);
     for (var attempt = 1; ; attempt++) {
       try {
@@ -338,6 +625,15 @@ class MasterController {
     }
   }
 
+  /// Modules named, with their reason, when several do not confirm.
+  static const shownFailures = 3;
+
+  static String _reason(Object error) => switch (error) {
+    StateError(:final message) => message,
+    TimeoutException(:final message?) => message,
+    _ => '$error',
+  };
+
   /// Runs [action] on every module, continuing past per-module failures the
   /// way master_main.py's set_armed() does, then reports the failure count.
   Future<void> _forEachModule(
@@ -346,24 +642,30 @@ class MasterController {
     String verb,
     Future<void> Function(int uid, int epoch) action,
   ) async {
-    var failed = 0;
+    final failed = <String>[];
     for (final uid in uids.toList()) {
       try {
         await action(uid, epoch);
       } catch (error) {
         // A cancelled session must abort the whole sweep, not count a failure.
         _check(epoch);
-        failed++;
+        final reason = _reason(error);
+        failed.add('${session.modules[uid]?.id ?? uid}: $reason');
         session._note(
           ShowLogKind.error,
-          '$verb not confirmed: ${error is StateError ? error.message : error}',
+          '$verb not confirmed: $reason',
           uid: uid,
         );
       }
       session.notifyListeners();
     }
-    if (failed > 0) {
-      throw StateError('$verb not confirmed for $failed module(s)');
+    if (failed.isNotEmpty) {
+      final more = failed.length - shownFailures;
+      throw StateError(
+        '$verb not confirmed for ${failed.length} module(s). '
+        '${failed.take(shownFailures).join('; ')}'
+        '${more > 0 ? '; and $more more' : ''}',
+      );
     }
   }
 
@@ -462,6 +764,7 @@ class MasterController {
     stepping = false;
     pausedAtMs = null;
     armed.clear();
+    _endHolds();
     _clearFired();
     final pending = session._modulePending;
     if (pending != null && !pending.isCompleted) {
@@ -756,8 +1059,10 @@ class MasterController {
         script.auxiliaryCount != 0) {
       throw StateError('Fix script errors before upload');
     }
+    final events = script.events.where((event) => !isHeld(event)).toList();
+    if (events.isEmpty) throw StateError('Every position is held');
     final plan = <int, Map<int, BigInt>>{};
-    for (final event in script.events) {
+    for (final event in events) {
       final matches = session.fieldModules
           .where((m) => m.group == event.channel)
           .toList();
@@ -850,6 +1155,14 @@ class MasterController {
         );
       }
       document = script;
+      resend = _heldLive = false;
+      final left = script.events.where(isHeld).toList();
+      if (left.isNotEmpty) {
+        session._note(
+          ShowLogKind.warning,
+          'Held, not sent: ${_cues(left)}. Treat as live.',
+        );
+      }
       stepIndex = 0;
     } catch (_) {
       uploaded.clear();
@@ -863,6 +1176,7 @@ class MasterController {
     final targets = uploaded.keys.toList();
     tally.abandoned();
     document = null;
+    resend = _heldLive = false;
     uploaded.clear();
     pausedAtMs = null;
     completed = false;
@@ -880,6 +1194,7 @@ class MasterController {
     step ? 'Prepare step mode' : 'Start script',
     (epoch) async {
       if (document == null ||
+          resend ||
           uploaded.isEmpty ||
           running ||
           stepping ||
@@ -908,6 +1223,7 @@ class MasterController {
       );
       if (step) {
         pausedAtMs = null;
+        lastStep = const [];
         stepping = true;
         return;
       }
@@ -932,6 +1248,8 @@ class MasterController {
         for (final uid in uploaded.keys) {
           final before = await _outputStatus(uid, epoch);
           _scriptStartSequence[uid] = before.fireSequence;
+          // One with nothing left would stop at once and look like a fault.
+          if (uploaded[uid]!.last.$1 < offsetMs) continue;
           await _broadcast(0x75, epoch, bigEndian(ticks, 4));
           if (_clock.elapsedMilliseconds >= _startMs + offsetMs - 1000) {
             throw StateError('Start deadline missed; script stopped');
@@ -1143,6 +1461,7 @@ class MasterController {
     int audioOffsetMs = 0,
   }) => _operation('Start show with audio', (epoch) async {
     if (document == null ||
+        resend ||
         uploaded.isEmpty ||
         running ||
         stepping ||
@@ -1353,6 +1672,10 @@ class MasterController {
         ...bigEndian(scriptId!, 2),
         ...bigEndian(elapsedMs.clamp(0, 0xffffffff), 4),
       ]);
+      if (_holding) {
+        session.notifyListeners();
+        return;
+      }
       if (chase != null) {
         if (_chaseLive && ++_chaseTicks % audioStatusEvery == 0) {
           await _checkAudio(epoch);
@@ -1490,8 +1813,10 @@ class MasterController {
     if (running) await _haltScript(epoch);
     running = false;
     stepping = false;
+    lastStep = const [];
     pausedAtMs = null;
     skippedOnPause = 0;
+    _endHolds();
     final box = chase;
     _endChase();
     if (box != null) {
@@ -1507,6 +1832,7 @@ class MasterController {
         uploaded.keys.any((uid) => !armed.contains(uid))) {
       throw StateError('Step mode is not ready');
     }
+    final events = stepEvents();
     // Consume before send: a partial transmission must never replay this event.
     final time = times[stepIndex++];
     try {
@@ -1540,9 +1866,43 @@ class MasterController {
         }
       }
       session.values['Last script step'] = '$time ms output confirmed';
+      lastStep = events;
+      if (stepIndex >= times.length) {
+        // Still armed: the operator disarms when it is safe.
+        stepping = false;
+        completed = true;
+        session._note(
+          ShowLogKind.action,
+          'Step mode finished: all ${times.length} steps fired',
+        );
+      }
     } catch (_) {
       await emergencyStop();
       rethrow;
+    }
+  });
+
+  /// Moves past the next step without firing it, such as a cue that can't
+  /// be fired safely. It can't be gone back to.
+  Future<bool> skipStep() => _operation('Skip step', (epoch) async {
+    final times = eventTimes;
+    if (!stepping || stepIndex >= times.length) {
+      throw StateError('Step mode is not ready');
+    }
+    final events = stepEvents();
+    stepIndex++;
+    session._note(
+      ShowLogKind.action,
+      'Step $stepIndex of ${times.length} skipped, not fired: '
+      '${_cues(events)}',
+    );
+    if (stepIndex >= times.length) {
+      stepping = false;
+      completed = true;
+      session._note(
+        ShowLogKind.action,
+        'Step mode finished: all ${times.length} steps done',
+      );
     }
   });
 
@@ -1699,6 +2059,16 @@ class MasterController {
         });
       });
 
+  /// Whether [path] is firmware for this kind of board. A field module's file
+  /// on an audio box, or the other way round, could stop it working.
+  static bool takesFile(FieldModule? module, String path) {
+    final name = path.split('/').last.toLowerCase();
+    final box = module?.isAudioBox ?? false;
+    if (name.startsWith('field_')) return !box;
+    if (name.startsWith('audio_') || name.startsWith('player_')) return box;
+    return true; // Shared by both.
+  }
+
   /// Sends [bytes] as [path] to each module, reboots it and confirms it comes
   /// back as field firmware with its outputs disarmed. A failed module does
   /// not stop the others; cancelling or losing the radio does.
@@ -1709,6 +2079,9 @@ class MasterController {
   ) => _operation('Field firmware update', (epoch) async {
     _requireDisarmed();
     if (uids.isEmpty) throw ArgumentError('Select at least one module');
+    if (uids.any((uid) => !takesFile(session.modules[uid], path))) {
+      throw StateError('$path is not for every board selected');
+    }
     otaBegin(uids.first, 0, path, bytes); // Validate the path up front.
     _cancelUpdate = false;
     firmwareResults.removeWhere((uid, _) => uids.contains(uid));

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import '../controller/radio_session.dart';
 import '../protocol/bridge_codec.dart';
+import '../usb_install/board_firmware.dart';
+import '../usb_install/firmware_package.dart';
 import 'usb_install_panel.dart';
 
 typedef PickedFile = ({String name, List<int> bytes});
@@ -14,13 +16,18 @@ Future<List<PickedFile>> pickFirmwareFiles({bool multiple = false}) async {
   final files = multiple
       ? await openFiles()
       : [?await openFile()];
-  return [
-    for (final file in files)
-      if (await file.length() <= 256 * 1024)
-        (name: restorePickedName(file.name), bytes: await file.readAsBytes())
-      else
-        throw FormatException('${file.name} is larger than 256 KiB'),
-  ];
+  final picked = <PickedFile>[];
+  for (final file in files) {
+    final length = await file.length();
+    final bytes = length <= FirmwarePackage.maxBytes
+        ? await file.readAsBytes()
+        : const <int>[];
+    if (length > 256 * 1024 && !FirmwarePackage.looksLike(bytes)) {
+      throw FormatException('${file.name} is larger than 256 KiB');
+    }
+    picked.add((name: restorePickedName(file.name), bytes: bytes));
+  }
+  return picked;
 }
 
 /// Android's picker copies a file whose type it does not know (.mpy) under a
@@ -52,6 +59,7 @@ class FirmwarePanel extends StatefulWidget {
 class _FirmwarePanelState extends State<FirmwarePanel> {
   final _bridgeFiles = <String, List<int>>{};
   PickedFile? _moduleFile;
+  FirmwarePackage? _package;
   String _target = 'field_main.mpy';
   final _selected = <int>{};
 
@@ -71,14 +79,78 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
       if (mounted) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text('$error')));
+        ).showSnackBar(
+          SnackBar(
+            content: Text(error is FormatException ? error.message : '$error'),
+          ),
+        );
       }
+    }
+  }
+
+  Future<void> _openPackage() async {
+    final files = await _pick();
+    if (files.isEmpty || !mounted) return;
+    _usePackage(files.single.bytes);
+  }
+
+  /// Makes the package's firmware what every part of this page installs, and
+  /// ticks the field modules that run another version. Installs nothing.
+  void _usePackage(List<int> bytes) {
+    final package = FirmwarePackage.read(bytes);
+    final radio = package.boards[BoardKind.radioBridge];
+    final field = package.boards[BoardKind.fieldModule];
+    setState(() {
+      _package = package;
+      _bridgeFiles
+        ..clear()
+        ..addAll(radio?.files ?? const {});
+      final file = field?.files.entries.single;
+      _moduleFile = file == null ? null : (name: file.key, bytes: file.value);
+      _target = file?.key ?? 'field_main.mpy';
+      _selected.clear();
+      if (field != null) _selected.addAll(_outdated(field.version));
+    });
+  }
+
+  /// The field modules known to run something other than [version].
+  Iterable<int> _outdated(String version) => [
+    for (final module in widget.session.fieldModules)
+      if (module.info['Firmware'] case final installed?
+          when installed != version)
+        module.uid,
+  ];
+
+  /// What the package holds for [kind], next to what is installed.
+  String _compared(BoardKind kind, String version) {
+    final session = widget.session;
+    switch (kind) {
+      case BoardKind.radioBridge:
+        final installed = session.values['Firmware'];
+        return installed == null
+            ? 'radio not connected'
+            : installed == version
+            ? 'installed'
+            : 'the radio has $installed';
+      case BoardKind.fieldModule:
+        final modules = session.fieldModules.length;
+        final outdated = _outdated(version).length;
+        return modules == 0
+            ? 'no modules found yet'
+            : outdated == 0
+            ? 'no modules to update'
+            : '$outdated of $modules to update';
+      default:
+        return 'install it with USB install below';
     }
   }
 
   Future<void> _chooseBridgeFiles() async {
     final files = await _pick(multiple: true);
     if (files.isEmpty || !mounted) return;
+    if (files.length == 1 && FirmwarePackage.looksLike(files.single.bytes)) {
+      return _usePackage(files.single.bytes);
+    }
     final rejected = [
       for (final file in files)
         if (!bridgeFirmwareFiles.contains(file.name)) file.name,
@@ -99,6 +171,9 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
   Future<void> _chooseModuleFile() async {
     final files = await _pick();
     if (files.isEmpty || !mounted) return;
+    if (FirmwarePackage.looksLike(files.single.bytes)) {
+      return _usePackage(files.single.bytes);
+    }
     setState(() {
       _moduleFile = files.single;
       _target = files.single.name;
@@ -151,9 +226,11 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
         !master.running &&
         !master.stepping;
     final updating = session.busy && master.updateProgress != null;
-    final modules = session.modules.values.toList()
+    final modules = session.modules.values
+        .where((module) => MasterController.takesFile(module, _target))
+        .toList()
       ..sort((a, b) => a.group.compareTo(b.group));
-    _selected.removeWhere((uid) => !session.modules.containsKey(uid));
+    _selected.retainAll({for (final module in modules) module.uid});
     final bundle = _bridgeFiles['usb_master_bundle.mpy'];
     final newVersion = bundle == null ? null : embeddedBridgeVersion(bundle);
     final theme = Theme.of(context);
@@ -196,6 +273,39 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text('Firmware package', style: theme.textTheme.titleLarge),
+                const SizedBox(height: 4),
+                const Text(
+                  'One .nfw file with the firmware for the radio, the field '
+                  'modules and the audio box. Opening it installs nothing: '
+                  'it fills in the parts below.',
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: session.busy ? null : () => _run(_openPackage),
+                  icon: const Icon(Icons.inventory_2_outlined),
+                  label: const Text('Open package'),
+                ),
+                if (_package case final package?) ...[
+                  const SizedBox(height: 8),
+                  Text(package.name, style: theme.textTheme.titleMedium),
+                  for (final MapEntry(key: kind, value: board)
+                      in package.boards.entries)
+                    Text(
+                      '• ${kind.label}: ${board.version} '
+                      '(${_compared(kind, board.version)})',
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text('Radio bridge', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 4),
                 Text(
@@ -203,9 +313,9 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Choose main.py and usb_master_bundle.mpy from '
-                  'dist/android/usb-master-bundle. Network, channel and LED '
-                  'settings on the radio are kept.',
+                  'Open a package above, or choose main.py and '
+                  'usb_master_bundle.mpy. Network, channel and LED settings '
+                  'on the radio are kept.',
                 ),
                 const SizedBox(height: 8),
                 Wrap(
@@ -298,7 +408,11 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
                 ),
                 const SizedBox(height: 8),
                 if (modules.isEmpty)
-                  const Text('Discover modules in Modules to update them.')
+                  Text(
+                    session.modules.isEmpty
+                        ? 'Discover modules in Modules to update them.'
+                        : 'No board that uses $_target was found.',
+                  )
                 else ...[
                   Row(
                     children: [
@@ -333,7 +447,11 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
                                   ? _selected.add(module.uid)
                                   : _selected.remove(module.uid);
                             }),
-                      title: Text('Group ${module.group} • ${module.id}'),
+                      title: Text(
+                        module.isAudioBox
+                            ? 'Audio box • ${module.id}'
+                            : 'Group ${module.group} • ${module.id}',
+                      ),
                       subtitle: Text(
                         [
                           'Firmware ${module.info['Firmware'] ?? 'unknown'}',
@@ -399,7 +517,7 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
             ),
           ),
         ),
-        UsbInstallPanel(session: session, pick: _pick),
+        UsbInstallPanel(session: session, pick: _pick, package: _package),
       ],
     );
   }

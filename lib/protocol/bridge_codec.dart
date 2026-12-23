@@ -170,7 +170,8 @@ bool isMasterFirmware(String? firmware) =>
 /// mesh message id (the module answers a retry from its reply cache, never
 /// running a command twice), then flooded.
 bool supportsReliableDelivery(String? firmware) {
-  final match = RegExp(r'^usb-(master|monitor)-(\d+)\.(\d+)\.(\d+)').firstMatch(firmware ?? '');
+  final match = RegExp(r'^usb-(master|monitor)-(\d+)\.(\d+)\.(\d+)')
+      .firstMatch(firmware ?? '');
   if (match == null) return false;
   final version = [for (var i = 2; i <= 4; i++) int.parse(match.group(i)!)];
   final minimum = match.group(1) == 'master' ? [0, 4, 2] : [0, 3, 3];
@@ -232,9 +233,10 @@ const bridgeFirmwareFiles = [
 ];
 
 /// The version string compiled into a bridge image, if it has one.
-String? embeddedBridgeVersion(List<int> bytes) => RegExp(
-  r'usb-master-\d+\.\d+\.\d+',
-).firstMatch(latin1.decode(bytes))?.group(0);
+String? embeddedBridgeVersion(List<int> bytes) =>
+    RegExp(r'usb-master-\d+\.\d+\.\d+')
+        .firstMatch(latin1.decode(bytes))
+        ?.group(0);
 
 bool _atLeast(List<int> version, List<int> minimum) {
   for (var i = 0; i < minimum.length; i++) {
@@ -251,18 +253,41 @@ List<int>? _version(String? text, RegExp pattern) {
 
 /// usb-master 0.4.7+ passes the chase SCRIPT_START and the audio box
 /// commands (audio_box/design.md); older bridges refuse them.
-bool bridgeSupportsChase(String? firmware) {
-  final version = _version(firmware, RegExp(r'^usb-master-(\d+)\.(\d+)\.(\d+)'));
-  return version != null && _atLeast(version, [0, 4, 7]);
+bool bridgeSupportsChase(String? firmware) =>
+    _masterAtLeast(firmware, [0, 4, 7]);
+
+/// usb-master 0.4.8+ passes SCRIPT_HOLD; older bridges refuse it.
+bool bridgeSupportsHold(String? firmware) =>
+    _masterAtLeast(firmware, [0, 4, 8]);
+
+bool _masterAtLeast(String? firmware, List<int> minimum) {
+  final version = _version(
+    firmware,
+    RegExp(r'^usb-master-(\d+)\.(\d+)\.(\d+)'),
+  );
+  return version != null && _atLeast(version, minimum);
 }
 
 /// Module firmware that follows an audio box: field-module 0.3.3+ and
 /// nrf-dummy 0.2.3+. `app` and `firmware` are the module's INFO fields.
-bool moduleSupportsChase(String? app, String? firmware) {
+bool moduleSupportsChase(String? app, String? firmware) =>
+    _moduleAtLeast(app, firmware, field: [0, 3, 3], dummy: [0, 2, 3]);
+
+/// Module firmware that can drop cues from a script it already holds:
+/// field-module 0.3.9+ and nrf-dummy 0.2.8+.
+bool moduleSupportsHold(String? app, String? firmware) =>
+    _moduleAtLeast(app, firmware, field: [0, 3, 9], dummy: [0, 2, 8]);
+
+bool _moduleAtLeast(
+  String? app,
+  String? firmware, {
+  required List<int> field,
+  required List<int> dummy,
+}) {
   if (app == 'demo-module') return true; // Only demo mode's own modules.
   final minimum = switch (app) {
-    'field-module' => [0, 3, 3],
-    'nrf-dummy' => [0, 2, 3],
+    'field-module' => field,
+    'nrf-dummy' => dummy,
     _ => null,
   };
   final version = _version(firmware, RegExp(r'^(\d+)\.(\d+)\.(\d+)$'));

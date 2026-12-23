@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../log/script_tally.dart' show withoutCues;
 import '../protocol/bridge_codec.dart';
 import '../protocol/nfcp_codec.dart';
 import '../transport/radio_transport.dart';
@@ -144,7 +145,7 @@ class DemoTransport implements RadioTransport {
       case 0x18: // Host heartbeat
         _answer(request, const [0]);
       case 0x03:
-        final version = ascii.encode('usb-master-0.4.7');
+        final version = ascii.encode('usb-master-0.4.8');
         _answer(request, [
           ...bigEndian(0xDE300000, 4),
           0,
@@ -471,12 +472,20 @@ class DemoModule implements DemoNode {
   int _scriptId = 0;
   final _events = <(int, BigInt)>[];
   int _fireSequence = 0;
+
+  /// How many times it has fired.
+  int get fireSequence => _fireSequence;
   BigInt _lastMask = BigInt.zero;
   int? _lastFireAt;
 
   /// When script time 0 falls on the transport's clock; null when stopped.
   int? _scriptZero;
   int _nextEvent = 0;
+
+  /// Ran to its last cue since the last start, and the cues it was told to
+  /// drop, as in the field firmware.
+  bool _finished = false;
+  BigInt _dropped = BigInt.zero;
 
   /// The audio box and track this script follows, and how much later than
   /// the music its cues fire; null for a timed script.
@@ -485,6 +494,7 @@ class DemoModule implements DemoNode {
   bool get _running => _scriptZero != null || _music != null;
 
   void _halt() {
+    _finished = false;
     _scriptZero = null;
     _music = null;
   }
@@ -532,7 +542,10 @@ class DemoModule implements DemoNode {
       final (time, mask) = _events[_nextEvent++];
       _fire(mask, zero + time);
     }
-    if (_nextEvent >= _events.length && _music == null) _scriptZero = null;
+    if (_nextEvent >= _events.length && _music == null) {
+      _scriptZero = null;
+      _finished = true;
+    }
   }
 
   static List<int> _mask8(BigInt mask) => [
@@ -682,6 +695,7 @@ class DemoModule implements DemoNode {
         _halt();
         _scriptId = readUnsigned(data, 0, 2);
         _events.clear();
+        _dropped = BigInt.zero;
         return ack();
       case 0x71 when data.length >= 4:
         if (armed || readUnsigned(data, 0, 2) != _scriptId) return refuse(1);
@@ -706,7 +720,7 @@ class DemoModule implements DemoNode {
         return ack(6); // Accepted, waiting for the music.
       case 0x72 when data.length == 12:
         if (!armed || readUnsigned(data, 0, 2) != _scriptId) return refuse(1);
-        _music = null;
+        _halt();
         final offset = readUnsigned(data, 4, 4);
         final begin = sync == null
             ? now + readUnsigned(data, 2, 2)
@@ -725,6 +739,18 @@ class DemoModule implements DemoNode {
           _fire(event.$2, now);
         }
         return null;
+      case 0x7e when data.length == 10:
+        if (readUnsigned(data, 0, 2) != _scriptId) return refuse(3);
+        final mask = _readMask(data.sublist(2));
+        final first = _running || _finished ? _nextEvent : 0;
+        final rest = _events.sublist(first);
+        for (final (_, cues) in rest) {
+          _dropped |= cues & mask;
+        }
+        _events
+          ..length = first
+          ..addAll(withoutCues(rest, mask));
+        return (0x7e, [...data.sublist(0, 2), ..._mask8(_dropped)]);
       case 0x7f:
         return (0x7f, data);
       default:

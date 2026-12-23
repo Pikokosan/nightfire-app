@@ -101,6 +101,33 @@ void main() {
     expect(none.items[2].summary, 'No script loaded');
   });
 
+  test('a held position is a caution, and its cues do not count', () async {
+    script = ScriptDocument.parse(
+      'show.nfs',
+      '#Event Time,#Channel,#Cue,#Description,#Position\n'
+          '0,1,1,A,Left\n1,1,2,B,Left\n2,2,1,C,Right\n3,2,2,D,Right\n',
+    );
+    session.master.document = script;
+    // Left's rack is down: its module is gone.
+    one.seenInScan = false;
+    expect(check().verdict, ShowVerdict.noGo);
+    expect(await session.master.holdPosition('Left'), isTrue);
+    expect(item('Script on modules').state, CheckState.blocked);
+    // As after sending again.
+    session.master
+      ..resend = false
+      ..uploaded.remove(1);
+    expect(check().verdict, ShowVerdict.caution);
+    expect(item('Held positions').summary, 'Left (2 cues) will not fire');
+    expect(item('Continuity').summary, '2 of 2 cues ready');
+    // Its wired cues aren't reported as missing from the script.
+    one.seenInScan = true;
+    expect(item('Continuity').state, CheckState.pass);
+    await session.master.holdPosition('Right');
+    session.master.resend = false;
+    expect(item('Held positions').state, CheckState.blocked);
+  });
+
   test('a radio that cannot run a show blocks', () {
     session.heartbeatMisses = 1;
     expect(item('Radio').state, CheckState.blocked);

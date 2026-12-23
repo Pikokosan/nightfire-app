@@ -9,6 +9,12 @@ typedef TallyNote = void Function(
   DateTime? time,
 });
 
+/// Script events (time, cue mask) without the cues in [mask].
+List<(int, BigInt)> withoutCues(List<(int, BigInt)> events, BigInt mask) => [
+  for (final (time, cues) in events)
+    if (cues & ~mask != BigInt.zero) (time, cues & ~mask),
+];
+
 class _Run {
   _Run(
     this.events,
@@ -38,6 +44,23 @@ class _Run {
   /// False once the music was heard somewhere its clock doesn't explain,
   /// so it may have jumped over or back to some cues.
   bool steady = true;
+
+  /// This run without the cues in [mask].
+  _Run without(BigInt mask) {
+    final kept = withoutCues(events, mask);
+    final at = {
+      for (final MapEntry(:key, :value) in times.entries) events[key].$1: value,
+    };
+    final run = _Run(kept, sequence, zero, describe, musicOffsetMs)
+      ..manualFire = manualFire
+      ..lastMusic = lastMusic
+      ..steady = steady;
+    for (var index = 0; index < kept.length; index++) {
+      final time = at[kept[index].$1];
+      if (time != null) run.times[index] = time;
+    }
+    return run;
+  }
 
   /// How far the box's position may stray from the clock between reports.
   static const _drift = 750;
@@ -179,6 +202,16 @@ class ScriptTally {
     'Not fired: ${cueList(_cues(events))}. Treat as live.',
     uid: uid,
   );
+
+  /// Module [uid] dropped the cues in [mask] before they came up, so they are
+  /// no longer part of what it was going to fire.
+  void held(int uid, BigInt mask) {
+    for (final runs in [_open, _paused]) {
+      final run = runs[uid];
+      if (run != null) runs[uid] = run.without(mask);
+    }
+    if (_paused[uid]?.events.isEmpty == true) _paused.remove(uid);
+  }
 
   /// A paused run goes on from [offsetMs].
   void resumed(int offsetMs) {

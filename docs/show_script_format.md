@@ -163,6 +163,17 @@ Add a `#Position` column to say where each cue is set up, so the crew can find i
 - The app shows it on the Scripts page under each cue, after the description in the
   runner's **Next** line and the timeline, and in the show log with each fired cue.
 
+In the controller app, each position in the script gets a **Hold** button in the
+script runner. A held position's cues don't fire and the rest of the show goes on.
+
+- Before arming, held cues are left out when you send the script. Release a position
+  by tapping it again, then send the script again.
+- Once armed or running, the modules drop the held cues at once and confirm it. If one
+  can't confirm, the whole show stops. A held position can't be released until the
+  modules are disarmed. This needs radio firmware usb-master-0.4.8 and field-module
+  0.3.9; with older firmware, use Stop or Disarm.
+- Held cues are still live. Cues with no position can't be held.
+
 ### Angle
 
 Add an `#Angle` column to say how each cue is aimed, so the crew can set the racks:

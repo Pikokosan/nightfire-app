@@ -41,6 +41,11 @@ List<int> scriptChunk(
   ],
 ]);
 
+/// Drops the cues in [mask] from the script a module holds. The module
+/// answers with `script_id(2) dropped_mask(8)`: every cue dropped so far.
+List<int> scriptHold(int uid, int id, BigInt mask) =>
+    masterUnique(uid, 0x7e, [...bigEndian(id, 2), ...maskBytes(mask, 8)]);
+
 List<int> otaBegin(int uid, int transfer, String path, List<int> bytes) {
   final name = utf8.encode(path);
   if (name.isEmpty ||
@@ -90,11 +95,11 @@ List<int> scriptStartChase(
 List<int> audioLoad(int boxUid, int trackId) =>
     masterUnique(boxUid, 0x79, bigEndian(trackId, 2));
 
-List<int> audioPlay(int boxUid, int trackId, [int fromMs = 0]) =>
-    masterUnique(boxUid, 0x7a, [
-      ...bigEndian(trackId, 2),
-      ...bigEndian(fromMs, 4),
-    ]);
+List<int> audioPlay(int boxUid, int trackId, [int fromMs = 0]) => masterUnique(
+  boxUid,
+  0x7a,
+  [...bigEndian(trackId, 2), ...bigEndian(fromMs, 4)],
+);
 
 List<int> audioStop(int boxUid, int trackId) =>
     masterUnique(boxUid, 0x7b, bigEndian(trackId, 2));

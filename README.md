@@ -194,6 +194,27 @@ with C++** workload, and Windows Developer Mode for plugin symlinks:
 The app is `build/windows/x64/runner/Debug/nightfire_controller.exe` (`-Release`
 for an optimised build).
 
+### Firmware packages
+
+A `.nfw` file holds the firmware for the radio, the field modules and the audio box, so
+only one file has to be on the device. In **Firmware > Open package** the app shows the
+version for each board next to what is installed, fills in the radio, field module and
+USB install parts of the page, and ticks the field modules that run another version.
+Nothing is installed until you press the install or update button for that part. The
+audio box is installed over USB.
+
+The app refuses a package that is damaged, lacks a file a board needs, or holds a file
+for the wrong board. Board settings are never in it. Single files can still be chosen.
+
+Make one in the firmware repo:
+
+```powershell
+py -3 scripts/build/build_firmware_package.py
+```
+
+It writes `dist/firmware/nightfire-<date>.nfw`. The format is a zip with a
+`package.json`, read by `lib/usb_install/firmware_package.dart`.
+
 ### USB install (repairing a module)
 
 If an update over the radio fails and leaves a field module or audio box

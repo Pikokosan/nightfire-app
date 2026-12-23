@@ -67,6 +67,174 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
     await master.startScript(offsetMs: (seconds * 1000).round());
   }
 
+  /// One cue on a line: what it is, then where and how it's aimed.
+  static String _cueLine(ScriptEvent event) =>
+      'Group ${event.channel} • cue ${event.cue}'
+      '${event.label.isEmpty ? '' : ' — ${event.label}'}';
+
+  /// What fires next, the button that fires it, and what fired last.
+  Widget _stepPanel(MasterController master, bool busy, ThemeData theme) {
+    final total = master.eventTimes.length;
+    final next = master.stepEvents();
+    final done = next.isEmpty;
+    final canStep = master.stepping && !busy && !done && !master.stopping;
+    return Container(
+      key: const Key('step-panel'),
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        border: Border.all(color: Colors.deepOrange.shade400, width: 2),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            done
+                ? 'All $total steps done'
+                : 'Step ${master.stepIndex + 1} of $total • '
+                      '${formatScriptTime(master.eventTimes[master.stepIndex])} '
+                      'in the script',
+            key: const Key('step-heading'),
+            style: theme.textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          if (done && master.armed.isNotEmpty)
+            const Text(
+              'The modules are still armed. Disarm them when it is safe.',
+              style: TextStyle(color: Colors.amber),
+            )
+          else
+            for (final event in next)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(_cueLine(event), style: theme.textTheme.bodyLarge),
+              ),
+          if (!done) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    key: const Key('fire-next'),
+                    onPressed: canStep ? () => _run(master.nextStep) : null,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade700,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(88),
+                      textStyle: theme.textTheme.headlineSmall,
+                    ),
+                    icon: const Icon(Icons.local_fire_department, size: 32),
+                    label: Text(
+                      next.length == 1
+                          ? 'FIRE NEXT'
+                          : 'FIRE NEXT (${next.length} cues)',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton.icon(
+                  key: const Key('skip-step'),
+                  onPressed: canStep ? () => _run(master.skipStep) : null,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(120, 88),
+                  ),
+                  icon: const Icon(Icons.redo),
+                  label: const Text('Skip'),
+                ),
+              ],
+            ),
+          ],
+          if (master.lastStep.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Last fired: ${master.lastStep.map(_cueLine).join('; ')}',
+              key: const Key('last-step'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// A button for each position: hold it, or release it before arming.
+  Widget _positions(
+    MasterController master,
+    ScriptDocument script,
+    bool busy,
+    ThemeData theme,
+  ) {
+    final live = master.holdsAreLive;
+    final ready = !busy && !master.stopping;
+    final notes = <String>{};
+    final buttons = <Widget>[];
+    for (final (:name, :cues) in MasterController.positionsOf(script)) {
+      final held = master.held.contains(MasterController.positionKey(name));
+      final unsupported = live && !held ? master.holdBlocked(name) : null;
+      if (unsupported != null) notes.add(unsupported);
+      final count = '$cues cue${cues == 1 ? '' : 's'}';
+      final style = held
+          ? FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+              // Still plainly held when it can't be released.
+              disabledBackgroundColor: Colors.red.shade900,
+              disabledForegroundColor: Colors.white,
+              minimumSize: const Size(120, 56),
+            )
+          : OutlinedButton.styleFrom(minimumSize: const Size(120, 56));
+      final key = Key('hold-${MasterController.positionKey(name)}');
+      buttons.add(
+        held
+            ? FilledButton.icon(
+                key: key,
+                onPressed: ready && !live
+                    ? () => master.releasePosition(name)
+                    : null,
+                style: style,
+                icon: const Icon(Icons.block),
+                label: Text('$name HELD ($count)'),
+              )
+            : OutlinedButton.icon(
+                key: key,
+                onPressed: ready && unsupported == null
+                    ? () => _run(() => master.holdPosition(name))
+                    : null,
+                style: style,
+                icon: const Icon(Icons.pan_tool_outlined),
+                label: Text('Hold $name ($count)'),
+              ),
+      );
+    }
+    return Column(
+      key: const Key('positions'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 16),
+        Text('Hold a position', style: theme.textTheme.titleMedium),
+        Text(
+          live
+              ? 'Its cues won\'t fire; the rest of the show goes on. '
+                    'It can\'t be released until the modules are disarmed.'
+              : 'A held position\'s cues are not sent to the modules. '
+                    'Tap it again to release it.',
+          style: theme.textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 12, runSpacing: 12, children: buttons),
+        for (final note in notes)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              '$note. Use Stop or Disarm instead.',
+              style: const TextStyle(color: Colors.amber),
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = widget.session;
@@ -75,8 +243,10 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
     final theme = Theme.of(context);
     final supported = master?.supported == true;
     final busy = session?.busy == true;
-    final sent =
+    final loaded =
         master != null && script != null && identical(master.document, script);
+    // Holding or releasing a position changes what the modules should have.
+    final sent = loaded && !master.resend;
     final scriptUids = master?.uploaded.keys.toSet() ?? const <int>{};
     final allArmed =
         sent &&
@@ -91,6 +261,11 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         : null;
     final stepping = master?.stepping == true;
     final active = running || paused || stepping;
+    // Stepping, or a step run that just finished: the step panel says what
+    // is next, in place of the Next line.
+    final stepPanel =
+        master != null &&
+        (stepping || (master.completed && master.lastStep.isNotEmpty));
     final interrupted = master?.interrupted == true;
     final scriptErrors =
         script != null &&
@@ -104,15 +279,22 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         ? master!.elapsedMs
         : paused
         ? master!.pausedAtMs!
+        : stepping && master!.stepIndex > 0
+        // The script time of the step just fired.
+        ? master.eventTimes[master.stepIndex - 1]
         : 0;
     // With music the clock is the position in the track.
     final delay = withAudio ? script!.audio.delayMs ?? 0 : 0;
-    final next = script?.events
-        .where((e) => e.timeMs + delay >= clock)
-        .fold<ScriptEvent?>(
-          null,
-          (best, e) => best == null || e.timeMs < best.timeMs ? e : best,
-        );
+    final next = stepping
+        ? master!.stepEvents().firstOrNull
+        : script?.events
+              .where(
+                (e) => e.timeMs + delay >= clock && master?.isHeld(e) != true,
+              )
+              .fold<ScriptEvent?>(
+                null,
+                (best, e) => best == null || e.timeMs < best.timeMs ? e : best,
+              );
 
     // The single next thing the operator has to do, shown when Start is off.
     final String? blocked = master == null || !supported
@@ -125,6 +307,10 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         ? 'Sending STOP…'
         : interrupted
         ? 'Stopped. Press Disarm to confirm every module is safe.'
+        : loaded && !sent
+        ? '${master.armed.isEmpty ? '' : 'Disarm, then '}'
+              '${master.armed.isEmpty ? 'S' : 's'}end the script again: '
+              'held positions have changed.'
         : !sent
         ? 'Send the script to the modules.'
         : !allArmed && session?.armKeyLockout == true
@@ -166,7 +352,7 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
         ? ('PAUSED', Colors.amber)
         : stepping
         ? ('STEP MODE', Colors.amber)
-        : master!.completed && sent
+        : master!.completed && loaded
         ? ('COMPLETE', Colors.lightBlue)
         : interrupted
         ? ('STOPPED', Colors.redAccent)
@@ -266,17 +452,23 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
               value: duration == 0 ? 0 : (clock / duration).clamp(0.0, 1.0),
             ),
             const SizedBox(height: 8),
-            Text(
-              next == null
-                  ? (script == null ? '' : 'No events left')
-                  : 'Next: ${formatScriptTime(next.timeMs)} • group ${next.channel} cue ${next.cue}'
-                        '${next.label.isEmpty ? '' : ' • ${next.label}'}',
-            ),
+            if (!stepPanel)
+              Text(
+                next == null
+                    ? (script == null ? '' : 'No events left')
+                    : 'Next: ${formatScriptTime(next.timeMs)} • group ${next.channel} cue ${next.cue}'
+                          '${next.label.isEmpty ? '' : ' • ${next.label}'}',
+              ),
+            if (stepPanel) _stepPanel(master, busy, theme),
             if (paused && master!.skippedOnPause > 0)
               Text(
                 '${master.skippedOnPause} event(s) were due at the pause and will be skipped on resume.',
                 style: const TextStyle(color: Colors.amber),
               ),
+            if (master != null &&
+                script != null &&
+                script.events.any((e) => e.position.isNotEmpty))
+              _positions(master, script, busy, theme),
             const SizedBox(height: 16),
             Wrap(
               spacing: 12,
@@ -311,6 +503,14 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
                         )
                       : null,
                   color: Colors.green.shade700,
+                ),
+                big(
+                  'Step through',
+                  Icons.skip_next,
+                  canStart && !paused
+                      ? () => _run(() => master.startScript(step: true))
+                      : null,
+                  color: Colors.deepOrange.shade700,
                 ),
                 big(
                   'Pause',
@@ -388,22 +588,6 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
                         child: const Text('Start at offset'),
                       ),
                       OutlinedButton(
-                        onPressed: canStart && !paused
-                            ? () => _run(() => master.startScript(step: true))
-                            : null,
-                        child: const Text('Step mode'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed:
-                            stepping &&
-                                !busy &&
-                                master.stepIndex < master.eventTimes.length
-                            ? () => _run(master.nextStep)
-                            : null,
-                        icon: const Icon(Icons.skip_next),
-                        label: const Text('FIRE next event'),
-                      ),
-                      OutlinedButton(
                         onPressed:
                             supported &&
                                 !busy &&
@@ -416,13 +600,6 @@ class _ScriptRunnerPanelState extends State<ScriptRunnerPanel> {
                       ),
                     ],
                   ),
-                  if (stepping)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Text(
-                        'Next step: ${master.stepIndex + 1}/${master.eventTimes.length}',
-                      ),
-                    ),
                   const SizedBox(height: 8),
                 ],
               ),

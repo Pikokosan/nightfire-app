@@ -131,6 +131,7 @@ class ShowChecklist {
               'Needs the radio',
             ),
       scriptItem,
+      if (script != null && session != null) ?_positions(session, script),
       if (script != null && script.audio.on)
         radioOk
             ? _audio(session!, script)
@@ -147,7 +148,10 @@ class ShowChecklist {
         items.add(CheckItem(title, CheckState.waiting, needs));
       }
     } else {
-      final (modulesItem, modules) = _modules(session!, script!);
+      // Held cues are not part of the show: their modules and wiring don't
+      // stop it.
+      final active = _withoutHeld(session!, script!);
+      final (modulesItem, modules) = _modules(session, active);
       items.add(modulesItem);
       if (modules.isEmpty) {
         for (final title in _moduleTitles.skip(1)) {
@@ -159,7 +163,7 @@ class ShowChecklist {
         items
           ..add(_batteries(modules, batteries, clock))
           ..add(_signal(modules))
-          ..add(_continuity(session, script, modules, clock))
+          ..add(_continuity(session, active, modules, clock, script))
           ..add(_upload(session, script, modules));
       }
     }
@@ -257,6 +261,37 @@ class ShowChecklist {
       pass: '${script.name} • ${_count(script.events.length, 'cue event')}',
       failed: '${script.name} has errors',
     );
+  }
+
+  static ScriptDocument _withoutHeld(
+    RadioSession session,
+    ScriptDocument script,
+  ) => ScriptDocument(
+    script.filename,
+    script.name,
+    script.events.where((e) => !session.master.isHeld(e)).toList(),
+    script.findings,
+    script.auxiliaryCount,
+  );
+
+  /// Only listed while a position in this script is held.
+  static CheckItem? _positions(RadioSession session, ScriptDocument script) {
+    const title = 'Held positions';
+    final held = MasterController.positionsOf(script).where(
+      (p) => session.master.held.contains(MasterController.positionKey(p.name)),
+    );
+    if (held.isEmpty) return null;
+    if (script.events.every(session.master.isHeld)) {
+      return const CheckItem(
+        title,
+        CheckState.blocked,
+        'Every position is held',
+      );
+    }
+    final text = held
+        .map((p) => '${p.name} (${_count(p.cues, 'cue')})')
+        .join(', ');
+    return CheckItem(title, CheckState.caution, '$text will not fire');
   }
 
   /// Only listed for a show that follows the music.
@@ -423,6 +458,7 @@ class ShowChecklist {
     ScriptDocument script,
     List<FieldModule> modules,
     DateTime now,
+    ScriptDocument whole,
   ) {
     // The Scripts page's own cue check, plus an age limit on the readings.
     final report = ScriptReport.check(
@@ -454,7 +490,13 @@ class ShowChecklist {
     }
     final unused = <int, Set<int>>{};
     for (final finding in report.findings) {
-      if (!finding.error && finding.moduleUid != null && finding.cue != null) {
+      if (!finding.error &&
+          finding.moduleUid != null &&
+          finding.cue != null &&
+          !whole.usesCue(
+            session.modules[finding.moduleUid]!.group,
+            finding.cue!,
+          )) {
         unused.putIfAbsent(finding.moduleUid!, () => {}).add(finding.cue!);
       }
     }
@@ -497,6 +539,13 @@ class ShowChecklist {
         title,
         CheckState.blocked,
         'Not sent yet. Use Send to modules on the Scripts page',
+      );
+    }
+    if (master.resend) {
+      return const CheckItem(
+        title,
+        CheckState.blocked,
+        'Held positions have changed. Send the script again',
       );
     }
     final idField = 'id=${id.toRadixString(16).padLeft(4, '0')}';

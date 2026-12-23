@@ -177,6 +177,86 @@ void main() {
       timeout: const Timeout(Duration(seconds: 40)),
     );
 
+    /// Two positions over both modules; group 2 is done early.
+    ScriptDocument placed() => show(
+      '#Event Time,Channel,Cue,Description,#Position\n'
+      '0.000,1,1,a,Left\n0.000,2,1,b,Right\n0.300,1,2,c,Right\n'
+      '1.500,1,3,d,Left\n1.500,1,4,e,Right\n1.800,1,5,f,Left\nEND',
+    );
+    Future<void> until(bool Function() done) async {
+      while (!done()) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+
+    Future<void> play() async {
+      expect(await master().uploadScript(placed()), isTrue);
+      await session.turnKey(true);
+      expect(await master().startScript(), isTrue, reason: master().status);
+      await until(() => master().elapsedMs >= 600);
+    }
+
+    Future<void> finish() async {
+      await until(() => !master().running && !session.busy);
+      expect(master().completed, isTrue, reason: master().status);
+      expect(master().interrupted, isFalse, reason: master().lastError);
+      expect(session.demo.modules.any((m) => m.armed), isFalse);
+    }
+
+    int fired(int group) =>
+        session.demo.modules.singleWhere((m) => m.group == group).fireSequence;
+
+    test('holds a position mid-show and finishes the rest', () async {
+      await play();
+      expect(await master().holdPosition('Left'), isTrue);
+      expect(master().running, isTrue, reason: master().lastError);
+      await finish();
+      expect(fired(1), 3); // Cues 1, 2 and 4; never 3 or 5.
+      expect(fired(2), 1);
+      expect(master().resend, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 40)));
+
+    test('a finished module does not confuse a hold', () async {
+      await play();
+      // Group 2 has fired its only cue, which is at Right.
+      expect(await master().holdPosition('Right'), isTrue);
+      await finish();
+      expect(fired(1), 4);
+      expect(fired(2), 1);
+    }, timeout: const Timeout(Duration(seconds: 40)));
+
+    test('holds while paused, then resumes past finished modules', () async {
+      await play();
+      expect(await master().pauseScript(), isTrue, reason: master().status);
+      expect(await master().holdPosition('Left'), isTrue);
+      expect(
+        await master().startScript(offsetMs: master().pausedAtMs!),
+        isTrue,
+        reason: master().status,
+      );
+      await finish();
+      expect(fired(1), 3);
+      expect(fired(2), 1);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('holds during a show with music', () async {
+      expect(await master().uploadScript(placed()), isTrue);
+      await session.turnKey(true);
+      expect(
+        await master().startChase(boxUid: 0xDE3000A0, file: '002.wav'),
+        isTrue,
+        reason: master().status,
+      );
+      await until(() => master().elapsedMs >= 600);
+      expect(await master().holdPosition('Left'), isTrue);
+      expect(master().running, isTrue, reason: master().lastError);
+      await until(() => !master().running && !session.busy);
+      expect(master().interrupted, isFalse, reason: master().lastError);
+      expect(master().chaseUnfired, 0);
+      expect(fired(1), 3);
+      expect(fired(2), 1);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
     test('SAFE stops a running show', () async {
       expect(await master().uploadScript(show()), isTrue);
       await session.turnKey(true);

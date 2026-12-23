@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -255,6 +256,27 @@ void main() {
     expect(session.master.updateProgress, isNull);
   });
 
+  test('firmware for another kind of board is refused', () async {
+    const box = 0x62a75130;
+    session.modules[box] = FieldModule(box, 1, 0, FieldModule.audioBoxType)
+      ..seenInScan = true;
+    for (final (target, file) in [
+      (box, 'field_main.mpy'),
+      (uid, 'audio_main.mpy'),
+    ]) {
+      expect(
+        await session.master.updateModuleFirmware([target], file, [1]),
+        isFalse,
+      );
+      expect(session.master.status, contains('not for every board'));
+    }
+    expect(radio.packets, isEmpty);
+    expect(
+      MasterController.takesFile(session.modules[box], 'audio_main.mpy'),
+      isTrue,
+    );
+  });
+
   test('large images go in 80-byte chunks with exact offsets', () async {
     final firmware = image('0.3.1', 200);
     expect(
@@ -424,10 +446,19 @@ void main() {
   testWidgets('Firmware page picks files and updates selected modules', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1000, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await tester.runAsync(() async {
       Future<List<PickedFile>> pick({bool multiple = false}) async => [
         (name: 'field_main.mpy', bytes: utf8.encode('0.3.1')),
       ];
+      session.modules[0x62a75130] = FieldModule(
+        0x62a75130,
+        1,
+        0,
+        FieldModule.audioBoxType,
+      )..seenInScan = true;
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -445,6 +476,8 @@ void main() {
       await tester.tap(find.text('Choose module firmware'));
       await tester.pumpAndSettle();
       expect(find.text('field_main.mpy (5 bytes)'), findsOneWidget);
+      // Field firmware must never be offered to the audio box.
+      expect(find.textContaining('0x62A75130'), findsNothing);
       await tester.tap(find.text('Select all'));
       await tester.pump();
       await tester.tap(find.text('Update 1 module(s)'));
@@ -456,6 +489,56 @@ void main() {
       expect(find.textContaining('Updated • 0.3.0 → 0.3.1'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
+  });
+
+  testWidgets('one package fills in every part of the Firmware page', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final bytes = File('test/packages/firmware.nfw').readAsBytesSync();
+    Future<List<PickedFile>> pick({bool multiple = false}) async => [
+      (name: 'firmware.mpy', bytes: bytes),
+    ];
+    // Already on the package's version, so it isn't ticked.
+    session.modules[7] = FieldModule(7, 4, 24, 0x20)
+      ..seenInScan = true
+      ..info = {'App': 'field-module', 'Firmware': '0.3.1'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ListenableBuilder(
+              listenable: session,
+              builder: (context, _) =>
+                  FirmwarePanel(session: session, pick: pick),
+            ),
+          ),
+        ),
+      ),
+    );
+    final before = radio.packets.length;
+    await tester.tap(find.text('Open package'));
+    await tester.pumpAndSettle();
+    expect(find.text('Test firmware'), findsOneWidget);
+    expect(find.textContaining('the radio has usb-master'), findsOneWidget);
+    expect(find.textContaining('1 of 2 to update'), findsOneWidget);
+    expect(find.textContaining('Audio box: 0.2.6'), findsOneWidget);
+    expect(find.text('New version: usb-master-0.4.9'), findsOneWidget);
+    expect(find.text('field_main.mpy (5 bytes)'), findsOneWidget);
+    expect(find.text('Update 1 module(s)'), findsOneWidget);
+    expect(radio.packets, hasLength(before)); // Nothing is installed yet.
+
+    // USB install has the files for whichever board it is.
+    await tester.tap(find.text('Catch the board as it starts'));
+    await tester.pump();
+    expect(find.textContaining('field module 0.3.1'), findsOneWidget);
+    await tester.tap(find.text('Audio box'));
+    await tester.pump();
+    expect(find.textContaining('audio box 0.2.6'), findsOneWidget);
+    expect(find.textContaining('• module_link.mpy'), findsOneWidget);
+    expect(find.textContaining('Missing'), findsNothing);
   });
 
   testWidgets('Firmware page rejects files that are not radio firmware', (

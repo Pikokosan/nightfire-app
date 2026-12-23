@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../controller/radio_session.dart';
 import '../transport/radio_transport.dart';
 import '../usb_install/board_firmware.dart';
+import '../usb_install/firmware_package.dart';
 import '../usb_install/raw_repl.dart';
 import '../usb_install/usb_installer.dart';
 import 'firmware_panel.dart';
@@ -17,12 +18,16 @@ class UsbInstallPanel extends StatefulWidget {
     super.key,
     required this.session,
     required this.pick,
+    this.package,
     this.installer,
   });
 
   /// Its USB transport is borrowed; the radio is disconnected meanwhile.
   final RadioSession session;
   final FirmwarePicker pick;
+
+  /// Its files are used for the board until others are chosen.
+  final FirmwarePackage? package;
 
   /// Replaced in tests.
   final UsbInstaller? installer;
@@ -38,7 +43,24 @@ class _UsbInstallPanelState extends State<UsbInstallPanel> {
   String? _device;
   BoardSurvey? _survey;
   BoardKind _kind = BoardKind.fieldModule;
-  List<PickedFile> _files = [];
+
+  /// Chosen one by one; null to use the package's.
+  List<PickedFile>? _chosen;
+  List<PickedFile> get _files =>
+      _chosen ??
+      [
+        for (final file
+            in widget.package?.boards[_kind]?.files.entries ??
+                const <MapEntry<String, List<int>>>[])
+          (name: file.key, bytes: file.value),
+      ];
+
+  @override
+  void didUpdateWidget(UsbInstallPanel old) {
+    super.didUpdateWidget(old);
+    if (old.package != widget.package) _chosen = null;
+  }
+
   bool _working = false;
   double? _progress;
   String? _status;
@@ -167,7 +189,7 @@ class _UsbInstallPanelState extends State<UsbInstallPanel> {
     try {
       final files = await widget.pick(multiple: true);
       if (files.isEmpty || !mounted) return;
-      setState(() => _files = files);
+      setState(() => _chosen = files);
     } catch (error) {
       _setStatus('$error', failed: true);
     }
@@ -332,6 +354,11 @@ class _UsbInstallPanelState extends State<UsbInstallPanel> {
                 icon: const Icon(Icons.folder_open),
                 label: const Text('Choose firmware files'),
               ),
+              if (_chosen == null && _files.isNotEmpty)
+                Text(
+                  'From ${widget.package!.name}: ${_kind.label.toLowerCase()} '
+                  '${widget.package!.boards[_kind]!.version}',
+                ),
               for (final f in _files)
                 Text('• ${f.name} (${_size(f.bytes.length)})'),
               for (final p in problems)
@@ -362,8 +389,8 @@ class _UsbInstallPanelState extends State<UsbInstallPanel> {
             Text(
               'Each file is written beside the old one and checked on the '
               'board before anything is replaced, so a failed transfer leaves '
-              'the old files. Use the same files as the update over the radio, '
-              'from the firmware repo\'s build folder.',
+              'the old files. The files come from the firmware package, unless '
+              'you choose others.',
               style: theme.textTheme.bodySmall,
             ),
           ],

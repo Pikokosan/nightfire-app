@@ -42,6 +42,14 @@ class MasterRadio implements RadioTransport {
   final scriptRunning = <int, bool>{};
   final fireSequences = <int, int>{};
   final lastFireMasks = <int, BigInt>{};
+
+  /// The cues a step at a script time fires, where it isn't one cue.
+  final stepMasks = <int, BigInt>{};
+
+  /// Cues each module was told to drop, and ones it had already gone past.
+  final dropped = <int, BigInt>{};
+  BigInt passed = BigInt.zero;
+  int dropHoldReplies = 0;
   // INFO fields the modules report.
   String infoApp = '';
   String infoFirmware = '';
@@ -49,6 +57,7 @@ class MasterRadio implements RadioTransport {
   int chaseAck = 6;
   // The audio box's AUDIO_STATUS reply; null = no reply.
   List<int>? boxStatus;
+  bool startupFault = false;
   // The box reports boxStatus while it plays, and stopped at 0 otherwise.
   bool boxPlaying = false;
   Completer<void>? transmitGate;
@@ -132,6 +141,23 @@ class MasterRadio implements RadioTransport {
         text.length,
         ...text,
       ]);
+    } else if (packet.command == 0x7e) {
+      final target = packet.target!;
+      final mask = packet.data
+          .skip(2)
+          .fold<BigInt>(
+            BigInt.zero,
+            (value, byte) => (value << 8) | BigInt.from(byte),
+          );
+      dropped[target] = (dropped[target] ?? BigInt.zero) | (mask & ~passed);
+      if (dropHoldReplies > 0) {
+        dropHoldReplies--;
+        return; // Applied, its reply lost over RF.
+      }
+      reply(target, 0x7e, [
+        ...packet.data.sublist(0, 2),
+        ...fixedMask(dropped[target]!),
+      ]);
     } else if (packet.command == 0x7c) {
       if (boxStatus case final status?) {
         reply(
@@ -150,7 +176,8 @@ class MasterRadio implements RadioTransport {
       }
       final flags =
           (armed[target] == true ? 0x09 : 0) |
-          (scriptRunning[target] == true ? 0x02 : 0);
+          (scriptRunning[target] == true ? 0x02 : 0) |
+          (startupFault ? 0x04 : 0);
       reply(target, 0x28, [
         1,
         flags,
@@ -201,7 +228,8 @@ class MasterRadio implements RadioTransport {
       fireSequences[target] = (fireSequences[target] ?? 0) + 1;
       final eventMs = readUnsigned(packet.data, 2, 4);
       // The standard fixture has one cue per stepped timestamp.
-      lastFireMasks[target] = eventMs == 0 ? BigInt.one << 63 : BigInt.one;
+      lastFireMasks[target] =
+          stepMasks[eventMs] ?? (eventMs == 0 ? BigInt.one << 63 : BigInt.one);
     }
   }
 }
@@ -269,6 +297,7 @@ void main() {
         'stop': masterBroadcast(0x73, [0xab, 0xcd]),
         'sync': masterBroadcast(0x75, bigEndian(0x3fff0000, 4)),
         'heartbeat': masterBroadcast(0x74, [0xab, 0xcd, ...bigEndian(1000, 4)]),
+        'hold': scriptHold(uid, 0xabcd, (BigInt.one << 63) | BigInt.from(3)),
         'step': masterUnique(uid, 0x76, [0xab, 0xcd, ...bigEndian(2000, 4)]),
         'otaBegin': otaBegin(uid, 0xabcd, 'main.py', List.filled(80, 255)),
         'otaWrite': masterUnique(uid, 0x61, [
@@ -406,9 +435,10 @@ void main() {
 
   test('field startup fault NACK never confirms arm', () async {
     radio.reject = 0x10;
+    radio.startupFault = true;
     expect(await session.master.armModule(uid), isFalse);
     expect(session.master.armed, isEmpty);
-    expect(session.master.status, contains('rejected'));
+    expect(session.master.status, contains('output fault'));
   });
 
   test('manual fire preserves the original 180 ms debounce', () async {
@@ -521,6 +551,264 @@ void main() {
     expect(await session.master.nextStep(), isFalse);
     expect(radio.packets.where((p) => p.command == 0x76), hasLength(2));
     expect(radio.packets.where((p) => p.command == 0x72), isEmpty);
+  });
+
+  group('position hold', () {
+    ScriptDocument placed() => ScriptDocument.parse(
+      'show.nfs',
+      '#Event Time,Channel,Cue,Description,#Position\n'
+          '0.000,1,64,first,Left\n'
+          '1.000,1,1,pair,Left\n'
+          '1.000,1,2,pair,Right\n'
+          '2.000,1,3,plain,\n'
+          '3.000,1,4,last,left \nEND',
+    );
+    // The upload reads INFO back, so the fake has to report it too.
+    void capable() {
+      session.values['Firmware'] = 'usb-master-0.4.8';
+      radio
+        ..infoApp = 'field-module'
+        ..infoFirmware = '0.3.9';
+    }
+    Iterable<int> cues() => session.master.uploaded[uid]!.expand(
+      (e) => [
+        for (var cue = 1; cue <= 64; cue++)
+          if ((e.$2 >> (cue - 1)).isOdd) cue,
+      ],
+    );
+
+    test('names are matched whatever their case or spaces', () {
+      expect(MasterController.positionsOf(placed()), [
+        (name: 'Left', cues: 3),
+        (name: 'Right', cues: 1),
+      ]);
+    });
+
+    test('before arming, held cues are never sent', () async {
+      final master = session.master;
+      expect(await master.holdPosition('Left'), isTrue);
+      expect(await master.uploadScript(placed()), isTrue);
+      expect(cues(), [2, 3]);
+      expect(radio.packets.where((p) => p.command == 0x7e), isEmpty);
+      // Holding another makes the script on the modules out of date.
+      expect(await master.holdPosition('Right'), isTrue);
+      expect(master.resend, isTrue);
+      await master.armModule(uid);
+      expect(await master.startScript(), isFalse);
+      expect(master.releasePosition('Left'), isFalse); // armed
+      await master.disarmModule(uid);
+      expect(master.releasePosition('LEFT'), isTrue);
+      expect(await master.uploadScript(master.document!), isTrue);
+      expect(master.resend, isFalse);
+      expect(cues(), [64, 1, 3, 4]);
+    });
+
+    test('every position held cannot be sent', () async {
+      final script = ScriptDocument.parse(
+        'a.nfs',
+        '#Event Time,Channel,Cue,Description,#Position\n0,1,1,a,Left\nEND',
+      );
+      await session.master.holdPosition('Left');
+      expect(await session.master.uploadScript(script), isFalse);
+      expect(session.master.lastError, contains('Every position is held'));
+      expect(radio.packets, isEmpty);
+    });
+
+    test('a hold outlives a disconnect', () async {
+      await session.master.holdPosition('Left');
+      session.master.invalidate();
+      expect(session.master.held, {'left'});
+    });
+
+    test('in step mode the held cues leave the steps', () async {
+      capable();
+      final master = session.master;
+      await master.uploadScript(placed());
+      await master.armModule(uid);
+      await master.startScript(step: true);
+      expect(await master.nextStep(), isTrue, reason: master.lastError);
+      radio.dropHoldReplies = 1; // Asked again; dropping twice is harmless.
+      expect(await master.holdPosition('Left'), isTrue);
+      expect(radio.packets.where((p) => p.command == 0x7e), hasLength(2));
+      expect(master.stepping, isTrue);
+      expect(master.stepEvents().map((e) => e.cue), [2]);
+      expect(master.eventTimes, [1000, 2000]);
+      radio.stepMasks[1000] = BigInt.two;
+      radio.stepMasks[2000] = BigInt.from(4);
+      expect(await master.nextStep(), isTrue, reason: master.lastError);
+      expect(await master.nextStep(), isTrue, reason: master.lastError);
+      expect(master.completed, isTrue);
+      // What the module holds has changed, so it has to be sent again.
+      await master.disarmAll();
+      expect(master.resend, isTrue);
+    });
+
+    test('holding all that is left ends the show disarmed', () async {
+      capable();
+      final master = session.master;
+      await master.uploadScript(placed());
+      await master.armModule(uid);
+      await master.startScript(step: true);
+      await master.skipStep();
+      await master.skipStep();
+      await master.skipStep();
+      expect(await master.holdPosition('Left'), isTrue);
+      expect(master.stepping, isFalse);
+      expect(master.completed, isTrue);
+      await master.disarmAll();
+
+      final only = ScriptDocument.parse(
+        'a.nfs',
+        '#Event Time,Channel,Cue,Description,#Position\n0,1,1,a,Back\nEND',
+      );
+      radio.dropped.clear();
+      await master.uploadScript(only);
+      await master.armModule(uid);
+      expect(await master.holdPosition('Back'), isTrue);
+      expect(master.armed, isEmpty);
+      expect(radio.armed[uid], isFalse);
+    });
+
+    test('no answer to a hold stops everything', () async {
+      capable();
+      final master = session.master;
+      await master.uploadScript(placed());
+      await master.armModule(uid);
+      await master.startScript();
+      radio.hold = 0x7e;
+      expect(await master.holdPosition('Left'), isFalse);
+      expect(master.running, isFalse);
+      expect(master.armed, isEmpty);
+      expect(master.interrupted, isTrue);
+      expect(master.held, {'left'}); // Still held for the next send.
+    }, timeout: const Timeout(Duration(seconds: 20)));
+
+    test('a module that keeps a held cue stops everything', () async {
+      capable();
+      final master = session.master;
+      await master.uploadScript(placed());
+      await master.armModule(uid);
+      radio.passed = BigInt.one; // Says nothing about cue 1.
+      expect(await master.holdPosition('Left'), isFalse);
+      expect(master.armed, isEmpty);
+    });
+
+    test('older firmware is refused and nothing is stopped', () async {
+      final master = session.master;
+      await master.uploadScript(placed());
+      await master.armModule(uid);
+      await master.startScript(step: true);
+      expect(await master.holdPosition('Left'), isFalse);
+      expect(master.lastError, contains('field-module 0.3.9'));
+      expect(master.held, isEmpty);
+      expect(master.stepping, isTrue);
+      expect(master.armed, {uid});
+      expect(master.lastError, contains('usb-master-0.4.8'));
+      // New modules behind an old radio, which would refuse the hold.
+      session.modules[uid]!.info = {
+        'App': 'field-module',
+        'Firmware': '0.3.9',
+      };
+      session.values['Firmware'] = 'usb-master-0.4.7';
+      expect(master.holdBlocked('Left'), contains('the radio'));
+      session.values['Firmware'] = 'usb-master-0.4.8';
+      expect(master.holdBlocked('Left'), isNull);
+      expect(moduleSupportsHold('field-module', '0.3.8'), isFalse);
+      expect(moduleSupportsHold('nrf-dummy', '0.2.8'), isTrue);
+      expect(moduleSupportsHold('nrf-dummy', '0.2.7'), isFalse);
+    });
+  });
+
+  testWidgets('hold buttons: held before sending, then once armed', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    session.values['Firmware'] = 'usb-master-0.4.8';
+    radio
+      ..infoApp = 'field-module'
+      ..infoFirmware = '0.3.9';
+    final document = ScriptDocument.parse(
+      'show.nfs',
+      '#Event Time,Channel,Cue,Description,#Position\n'
+          '0.000,1,1,Comet,Left\n1.000,1,2,Mine,Right\n'
+          '2.000,1,3,Shell,Centre\nEND',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ListenableBuilder(
+              listenable: session,
+              builder: (_, _) =>
+                  ScriptRunnerPanel(session: session, script: document),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> press(Finder button) async {
+      await tester.tap(button);
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(tester.takeException(), isNull);
+    }
+
+    final left = find.byKey(const Key('hold-left'));
+    bool enabled(Finder button) =>
+        tester.widget<ButtonStyleButton>(button).onPressed != null;
+
+    await press(left);
+    expect(find.text('Left HELD (1 cue)'), findsOneWidget);
+    expect(find.textContaining('Next: 0:01.0'), findsOneWidget);
+    await press(left);
+    expect(find.text('Hold Left (1 cue)'), findsOneWidget);
+    await press(find.text('Send to modules'));
+    expect(find.text('READY'), findsOneWidget);
+    await press(left);
+    expect(find.textContaining('Send the script again'), findsOneWidget);
+    await press(find.text('Send to modules'));
+    await press(find.text('Arm'));
+    expect(enabled(left), isFalse); // Can't be released once armed.
+    await press(find.byKey(const Key('hold-right')));
+    expect(find.text('Right HELD (1 cue)'), findsOneWidget);
+    expect(session.master.uploaded[uid], [(2000, BigInt.from(4))]);
+    expect(find.textContaining('Next: 0:02.0'), findsOneWidget);
+    await press(find.text('Disarm'));
+    expect(find.textContaining('Send the script again'), findsOneWidget);
+  });
+
+  test('step mode names each step, skips one and finishes', () async {
+    await session.master.uploadScript(
+      script('0.000,1,64,first\n1.000,1,1,second\n1.000,1,2,pair'),
+    );
+    radio.stepMasks[1000] = BigInt.from(3); // cues 1 and 2
+    await session.master.armModule(uid);
+    expect(await session.master.skipStep(), isFalse);
+    expect(await session.master.startScript(step: true), isTrue);
+    expect(session.master.stepEvents().map((e) => e.cue), [64]);
+    expect(session.master.stepEvents(1).map((e) => e.cue), [1, 2]);
+    expect(session.master.stepEvents(2), isEmpty);
+    expect(await session.master.skipStep(), isTrue);
+    expect(session.master.lastStep, isEmpty);
+    expect(session.master.stepEvents().map((e) => e.description), [
+      'second',
+      'pair',
+    ]);
+    expect(await session.master.nextStep(), isTrue);
+    expect(session.master.lastStep.map((e) => e.cue), [1, 2]);
+    // The last step ends step mode, still armed.
+    expect(session.master.stepping, isFalse);
+    expect(session.master.completed, isTrue);
+    expect(session.master.armed, {uid});
+    expect(await session.master.skipStep(), isFalse);
+    expect(await session.master.nextStep(), isFalse);
+    // Only the step that was fired went out.
+    expect(radio.packets.where((p) => p.command == 0x76), hasLength(1));
   });
 
   test(
@@ -652,6 +940,49 @@ void main() {
     expect(await session.master.armAll(), isFalse);
     expect(session.master.armed, isEmpty);
     expect(session.master.status, contains('ARM not confirmed for 1'));
+  });
+
+  test('a refused arm says why and which module', () async {
+    radio.reject = 0x10;
+    expect(await session.master.armAll(), isFalse);
+    final id = session.modules[uid]!.id;
+    expect(
+      session.master.lastError,
+      contains('$id: refused, its arm voltage is too low'),
+    );
+    expect(session.master.status, isNot(contains('Bad state')));
+
+    radio.startupFault = true;
+    expect(await session.master.armAll(), isFalse);
+    expect(
+      session.master.lastError,
+      contains('$id: refused, it has an output fault'),
+    );
+    expect(session.master.armed, isEmpty);
+  });
+
+  test('an unanswered arm warns that the module may be armed', () async {
+    radio.hold = 0x10;
+    expect(await session.master.armAll(), isFalse);
+    expect(session.master.lastError, contains('it may be armed'));
+    expect(session.master.lastError, contains('Press Disarm'));
+    expect(radio.packets.where((p) => p.command == 0x10), hasLength(1));
+  });
+
+  test('several failed arms name the first few modules', () async {
+    for (var extra = 1; extra <= 4; extra++) {
+      session.modules[extra] = FieldModule(extra, 1, 64, 0x20)
+        ..seenInScan = true;
+    }
+    radio.reject = 0x10;
+    expect(await session.master.armAll(), isFalse);
+    expect(
+      session.master.lastError,
+      allOf(
+        contains('ARM not confirmed for 5 module(s)'),
+        endsWith('; and 2 more'),
+      ),
+    );
   });
 
   test('arm all requires discovered modules', () async {
@@ -981,7 +1312,9 @@ void main() {
       expect(await start(), isFalse);
       expect(session.master.lastError, contains('field-module 0.3.3'));
       expect(
-        radio.packets.skip(before).where((p) => p.command == 0x72 || p.command == 0x7a),
+        radio.packets
+            .skip(before)
+            .where((p) => p.command == 0x72 || p.command == 0x7a),
         isEmpty,
       );
       expect(session.master.running, isFalse);
@@ -996,25 +1329,28 @@ void main() {
       expect(radio.packets.where((p) => p.command == 0x72), isEmpty);
     });
 
-    test('a module that ACKs OK (own clock) is stopped with the show', () async {
-      radio.chaseAck = 0;
-      await ready();
-      expect(await start(), isFalse);
-      expect(session.master.lastError, contains('without following'));
-      expect(
-        radio.packets.where((p) => p.command == 0x73 && p.target == uid),
-        hasLength(1),
-      );
-      expect(radio.scriptRunning[uid], isFalse);
-      expect(radio.packets.where((p) => p.command == 0x7a), isEmpty);
-      // Emergency stop: STOP and DISARM broadcasts, and the music.
-      expect(radio.packets.where((p) => p.command == 0x11), isNotEmpty);
-      expect(
-        radio.packets.where((p) => p.command == 0x7b && p.target == box),
-        isNotEmpty,
-      );
-      expect(session.master.chase, isNull);
-    });
+    test(
+      'a module that ACKs OK (own clock) is stopped with the show',
+      () async {
+        radio.chaseAck = 0;
+        await ready();
+        expect(await start(), isFalse);
+        expect(session.master.lastError, contains('without following'));
+        expect(
+          radio.packets.where((p) => p.command == 0x73 && p.target == uid),
+          hasLength(1),
+        );
+        expect(radio.scriptRunning[uid], isFalse);
+        expect(radio.packets.where((p) => p.command == 0x7a), isEmpty);
+        // Emergency stop: STOP and DISARM broadcasts, and the music.
+        expect(radio.packets.where((p) => p.command == 0x11), isNotEmpty);
+        expect(
+          radio.packets.where((p) => p.command == 0x7b && p.target == box),
+          isNotEmpty,
+        );
+        expect(session.master.chase, isNull);
+      },
+    );
 
     test('a refused START (NACK) stops the show', () async {
       radio.chaseAck = 3;
@@ -1048,7 +1384,8 @@ void main() {
       radio.boxStatus = null;
       // Each unanswered read waits out the reliable-delivery timeout (~1 s).
       await waitUntil(
-        () => !session.master.running && !session.master.stopping, 6,
+        () => !session.master.running && !session.master.stopping,
+        6,
       );
       expect(session.master.running, isFalse);
       expect(session.master.status, contains('Audio box stopped answering'));
@@ -1076,21 +1413,28 @@ void main() {
       expect(session.master.status, contains('another file'));
     });
 
-    test('stop halts the modules, then the music; modules stay armed', () async {
-      await ready();
-      expect(await start(), isTrue);
-      expect(await session.master.pauseScript(), isFalse);
-      expect(session.master.running, isTrue);
-      expect(await session.master.stopScript(), isTrue, reason: session.master.status);
-      final stop = radio.packets.indexWhere((p) => p.command == 0x73);
-      final music = radio.packets.indexWhere((p) => p.command == 0x7b);
-      expect(stop, greaterThanOrEqualTo(0));
-      expect(music, greaterThan(stop));
-      expect(radio.packets[music].target, box);
-      expect(radio.scriptRunning[uid], isFalse);
-      expect(session.master.armed, {uid});
-      expect(session.master.chase, isNull);
-    });
+    test(
+      'stop halts the modules, then the music; modules stay armed',
+      () async {
+        await ready();
+        expect(await start(), isTrue);
+        expect(await session.master.pauseScript(), isFalse);
+        expect(session.master.running, isTrue);
+        expect(
+          await session.master.stopScript(),
+          isTrue,
+          reason: session.master.status,
+        );
+        final stop = radio.packets.indexWhere((p) => p.command == 0x73);
+        final music = radio.packets.indexWhere((p) => p.command == 0x7b);
+        expect(stop, greaterThanOrEqualTo(0));
+        expect(music, greaterThan(stop));
+        expect(radio.packets[music].target, box);
+        expect(radio.scriptRunning[uid], isFalse);
+        expect(session.master.armed, {uid});
+        expect(session.master.chase, isNull);
+      },
+    );
 
     test('codec: version checks and audio status', () {
       expect(bridgeSupportsChase('usb-master-0.4.7'), isTrue);
@@ -1111,9 +1455,15 @@ void main() {
       expect(parsed.positionMs, 0x01020304);
       expect(parsed.state, ShowState.paused);
       expect(parsed.lengthMs, 90000);
-      expect(() => AudioStatus.parse([0, 7, 0, 0, 0, 0, 4, 0]), throwsFormatException);
+      expect(
+        () => AudioStatus.parse([0, 7, 0, 0, 0, 0, 4, 0]),
+        throwsFormatException,
+      );
       expect(() => scriptStartChase(uid, 1, 0, track), throwsArgumentError);
-      expect(() => scriptStartChase(uid, 1, box, track, 40000), throwsArgumentError);
+      expect(
+        () => scriptStartChase(uid, 1, box, track, 40000),
+        throwsArgumentError,
+      );
     });
   });
 
@@ -1185,6 +1535,95 @@ void main() {
     expect(session.master.armed, isEmpty);
     expect(find.text('READY'), findsOneWidget);
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('step through: fire next, skip, and the last fired', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final document = ScriptDocument.parse(
+      'show.nfs',
+      '#Event Time,Channel,Cue,Description,#Position,#Angle\n'
+          '0.000,1,64,Comet,Left,-30\n'
+          '1.000,1,1,Mine,,\n'
+          '2.000,1,2,Shell,Centre,0\nEND',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ListenableBuilder(
+              listenable: session,
+              builder: (_, _) =>
+                  ScriptRunnerPanel(session: session, script: document),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> press(Finder button) async {
+      await tester.tap(button);
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 5));
+      }
+      expect(tester.takeException(), isNull);
+    }
+
+    String text(String key) => tester.widget<Text>(find.byKey(Key(key))).data!;
+
+    radio.stepMasks[2000] = BigInt.two; // cue 2
+    await press(find.text('Send to modules'));
+    await press(find.text('Arm'));
+    expect(find.byKey(const Key('step-panel')), findsNothing);
+    expect(find.textContaining('Next: '), findsOneWidget);
+    await press(find.text('Step through'));
+    expect(find.text('STEP MODE'), findsOneWidget);
+    // The step panel says what's next instead.
+    expect(find.textContaining('Next: '), findsNothing);
+    expect(text('step-heading'), 'Step 1 of 3 • 0:00.0 in the script');
+    expect(find.text('Group 1 • cue 64 — Comet • Left • -30°'), findsOneWidget);
+    expect(find.text('Start'), findsOneWidget);
+    expect(
+      tester
+          .widget<ButtonStyleButton>(
+            find.ancestor(
+              of: find.text('Start'),
+              matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+            ),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    await press(find.byKey(const Key('fire-next')));
+    expect(text('step-heading'), 'Step 2 of 3 • 0:01.0 in the script');
+    expect(
+      text('last-step'),
+      'Last fired: Group 1 • cue 64 — Comet • Left • -30°',
+    );
+    expect(find.text('Group 1 • cue 1 — Mine'), findsOneWidget);
+
+    await press(find.byKey(const Key('skip-step')));
+    expect(text('step-heading'), 'Step 3 of 3 • 0:02.0 in the script');
+    await press(find.byKey(const Key('fire-next')));
+    expect(text('step-heading'), 'All 3 steps done');
+    expect(find.byKey(const Key('fire-next')), findsNothing);
+    expect(
+      find.text('The modules are still armed. Disarm them when it is safe.'),
+      findsOneWidget,
+    );
+    expect(
+      text('last-step'),
+      'Last fired: Group 1 • cue 2 — Shell • Centre • 0°',
+    );
+    expect(radio.packets.where((p) => p.command == 0x76), hasLength(2));
+    await press(find.text('Disarm'));
+    expect(session.master.armed, isEmpty);
+    expect(find.textContaining('still armed'), findsNothing);
   });
 
   testWidgets('manual fire grid is disabled until armed, then fires a cue', (
@@ -1299,9 +1738,10 @@ void main() {
     // Nothing to offer on monitor firmware.
     session.values['Firmware'] = 'usb-monitor-0.3.1';
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: RadioMaintenance(session: session))),
+      MaterialApp(
+        home: Scaffold(body: RadioMaintenance(session: session)),
+      ),
     );
     expect(find.text('Radio settings and maintenance'), findsNothing);
   });
-
 }
