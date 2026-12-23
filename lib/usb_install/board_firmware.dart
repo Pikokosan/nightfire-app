@@ -3,6 +3,8 @@
 /// and upload_audio_box.ps1), so an app install leaves the same files.
 library;
 
+import 'dart:convert';
+
 enum BoardKind {
   fieldModule('Field module'),
   audioBox('Audio box'),
@@ -25,6 +27,7 @@ class BoardFirmware {
     required this.modules,
     required this.bootScript,
     required this.leftovers,
+    this.separate = const [],
     this.configModule = 'nrf_node_config',
   });
 
@@ -36,6 +39,10 @@ class BoardFirmware {
 
   /// Modules from other firmware (or older layouts) to delete, both forms.
   final List<String> leftovers;
+
+  /// Files firmware from before it was one file has besides [modules]. A set
+  /// holds all of them or none.
+  final List<String> separate;
 
   /// Optional. Kept on the board unless a new one is picked.
   final String configModule;
@@ -71,11 +78,12 @@ class BoardFirmware {
     ],
   );
 
-  // audio_box/main/audio_boot.py plus the radio code it shares.
+  // audio_box/main/audio_boot.py. From 0.2.7 audio_main.mpy is one bundle of
+  // the box's code; before, the radio code it shares came as separate files.
   static const audioBox = BoardFirmware(
     kind: BoardKind.audioBox,
-    modules: [
-      'audio_main',
+    modules: ['audio_main'],
+    separate: [
       'player_link',
       'nfcp',
       'module_ota',
@@ -98,23 +106,44 @@ class BoardFirmware {
   List<String> problems(Iterable<String> names) {
     final byModule = <String, List<String>>{};
     final unexpected = <String>[];
+    final needed = [
+      ...modules,
+      if (names.any((name) => separate.contains(moduleName(name))))
+        ...separate,
+    ];
     for (final name in names) {
       final module = moduleName(name);
       if (module == null ||
-          (!modules.contains(module) && module != configModule)) {
+          (!needed.contains(module) && module != configModule)) {
         unexpected.add(name);
       } else {
         byModule.putIfAbsent(module, () => []).add(name);
       }
     }
     return [
-      for (final module in modules)
+      for (final module in needed)
         if (!byModule.containsKey(module)) 'Missing $module.mpy',
       for (final entry in byModule.entries)
         if (entry.value.length > 1)
           'Pick one of ${entry.value.join(' and ')}',
       if (unexpected.isNotEmpty)
         'Not ${kind.label.toLowerCase()} firmware: ${unexpected.join(', ')}',
+    ];
+  }
+
+  /// [problems], and whether an audio_main that comes alone is all of the
+  /// audio box's firmware.
+  List<String> fileProblems(Map<String, List<int>> files) {
+    final main = files.entries
+        .where((file) => moduleName(file.key) == 'audio_main')
+        .firstOrNull;
+    return [
+      ...problems(files.keys),
+      if (kind == BoardKind.audioBox &&
+          main != null &&
+          !files.keys.any((name) => separate.contains(moduleName(name))) &&
+          !isWholeAudioFirmware(main.value))
+        '${main.key} is not complete: it needs the other files of its version',
     ];
   }
 
@@ -126,6 +155,7 @@ class BoardFirmware {
     return [
       for (final module in [
         ...modules,
+        ...separate,
         ...leftovers,
         if (config) configModule,
       ])
@@ -134,6 +164,12 @@ class BoardFirmware {
     ];
   }
 }
+
+/// Whether [bytes], an audio_main file, hold all of the audio box's firmware.
+/// Without this mark (put there by build_field_mpy_bundle.py) it needs the
+/// files in [BoardFirmware.separate] next to it, of the same version.
+bool isWholeAudioFirmware(List<int> bytes) =>
+    latin1.decode(bytes).contains('nightfire-audio-bundle');
 
 /// `field_main.mpy` -> `field_main`; null for anything but .py / .mpy, and
 /// for main.py, which the installer writes itself.

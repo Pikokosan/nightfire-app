@@ -100,7 +100,9 @@ def _nf_sum(p):
     void Function(double progress, String status)? progress,
     void Function(String status)? waitForPlugIn,
   }) async {
-    final problems = firmware.problems(files.map((f) => f.name));
+    final problems = firmware.fileProblems({
+      for (final f in files) f.name: f.bytes,
+    });
     if (problems.isNotEmpty) throw ReplException(problems.join('. '));
     final all = <InstallFile>[
       ...files,

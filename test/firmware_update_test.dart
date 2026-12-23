@@ -184,10 +184,15 @@ class FirmwareRadio implements RadioTransport {
       case 0x64:
         final image = moduleFiles['field_main.mpy'];
         if (image != null) moduleFirmware = utf8.decode(image).trim();
+        if (moduleFiles.containsKey('audio_main.mpy')) moduleFirmware = '0.2.7';
         ack();
       case 0x52:
         final fields = [
-          comesBackAsDummy ? 'dummy' : 'field-module',
+          comesBackAsDummy
+              ? 'dummy'
+              : uid == audioBox
+              ? 'audio-box'
+              : 'field-module',
           moduleFirmware,
         ];
         _moduleReply(uid, 0x53, [
@@ -200,7 +205,7 @@ class FirmwareRadio implements RadioTransport {
         _moduleReply(uid, 0x28, [
           1,
           moduleArmed ? 0x09 : 0,
-          24,
+          uid == audioBox ? 0 : 24,
           ...List.filled(16, 0),
           0, 0, 0, 0, 0, 0xff, 0xff, 0xff, //
         ]);
@@ -209,6 +214,8 @@ class FirmwareRadio implements RadioTransport {
     }
   }
 }
+
+const audioBox = 0x62a75130;
 
 void main() {
   const uid = 0x12ff5678;
@@ -275,6 +282,84 @@ void main() {
       MasterController.takesFile(session.modules[box], 'audio_main.mpy'),
       isTrue,
     );
+  });
+
+  group('audio box', () {
+    final whole = utf8.encode('0.2.7 nightfire-audio-bundle ${'x' * 300}');
+    setUp(() {
+      session.modules[audioBox] =
+          FieldModule(audioBox, 1, 0, FieldModule.audioBoxType)
+            ..seenInScan = true
+            ..info = {'App': 'audio-box', 'Firmware': '0.2.6'};
+      radio.moduleFirmware = '0.2.6';
+    });
+    Future<bool> update(List<int> bytes) => session.master
+        .updateModuleFirmware([audioBox], 'audio_main.mpy', bytes);
+
+    test('takes its firmware over the air and restarts with it', () async {
+      radio.dropReplies[0x61] = 1;
+      expect(await update(whole), isTrue, reason: session.master.status);
+      expect(radio.moduleFiles, {'audio_main.mpy': whole});
+      expect(
+        session.master.firmwareResults[audioBox],
+        'Updated • 0.2.6 → 0.2.7',
+      );
+    });
+
+    test('is not sent one file of a set that needs the others', () async {
+      final sent = radio.packets.length;
+      expect(await update(utf8.encode('0.2.6')), isFalse);
+      expect(session.master.status, contains('several files'));
+      expect(radio.packets, hasLength(sent));
+    });
+
+    test('coming back as another board is reported', () async {
+      radio.comesBackAsDummy = true;
+      expect(await update(whole), isFalse);
+      expect(
+        session.master.firmwareResults[audioBox],
+        contains('"dummy"'),
+      );
+    });
+
+    testWidgets('is updated from its own part of the page', (tester) async {
+      tester.view.physicalSize = const Size(1000, 3000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Future<List<PickedFile>> pick({bool multiple = false}) async => [
+        (
+          name: 'firmware.nfw',
+          bytes: File('test/packages/firmware_2.nfw').readAsBytesSync(),
+        ),
+      ];
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ListenableBuilder(
+                  listenable: session,
+                  builder: (context, _) =>
+                      FirmwarePanel(session: session, pick: pick),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open package'));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
+        expect(find.textContaining('the audio box has 0.2.6'), findsOneWidget);
+        await tester.tap(find.text('Update audio box'));
+        for (var i = 0; i < 100 && session.busy || i < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        await tester.pump();
+      });
+      expect(find.textContaining('Updated • 0.2.6 → 0.2.7'), findsOneWidget);
+      expect(find.textContaining('Audio box: 0.2.7 (installed)'), findsOneWidget);
+      expect(radio.moduleFiles.keys, ['audio_main.mpy']);
+    });
   });
 
   test('large images go in 80-byte chunks with exact offsets', () async {
@@ -477,7 +562,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('field_main.mpy (5 bytes)'), findsOneWidget);
       // Field firmware must never be offered to the audio box.
-      expect(find.textContaining('0x62A75130'), findsNothing);
+      expect(find.textContaining(' • 0x62A75130'), findsNothing);
       await tester.tap(find.text('Select all'));
       await tester.pump();
       await tester.tap(find.text('Update 1 module(s)'));
@@ -524,7 +609,11 @@ void main() {
     expect(find.text('Test firmware'), findsOneWidget);
     expect(find.textContaining('the radio has usb-master'), findsOneWidget);
     expect(find.textContaining('1 of 2 to update'), findsOneWidget);
-    expect(find.textContaining('Audio box: 0.2.6'), findsOneWidget);
+    // An older package, with the box's firmware in several files.
+    expect(
+      find.textContaining('Audio box: 0.2.6 (install it with USB'),
+      findsOneWidget,
+    );
     expect(find.text('New version: usb-master-0.4.9'), findsOneWidget);
     expect(find.text('field_main.mpy (5 bytes)'), findsOneWidget);
     expect(find.text('Update 1 module(s)'), findsOneWidget);
@@ -534,7 +623,7 @@ void main() {
     await tester.tap(find.text('Catch the board as it starts'));
     await tester.pump();
     expect(find.textContaining('field module 0.3.1'), findsOneWidget);
-    await tester.tap(find.text('Audio box'));
+    await tester.tap(find.text('Audio box').last);
     await tester.pump();
     expect(find.textContaining('audio box 0.2.6'), findsOneWidget);
     expect(find.textContaining('• module_link.mpy'), findsOneWidget);

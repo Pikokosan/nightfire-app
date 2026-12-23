@@ -85,7 +85,11 @@ class UsbLineDecoder {
     for (final value in bytes) {
       if (value == 10 || value == 13) {
         if (!_discard) {
-          final text = ascii.decode(_line, allowInvalid: true);
+          var text = ascii.decode(_line, allowInvalid: true);
+          // A line cut short by a lost connection can be stuck to the front
+          // of the next one. The frame's own CRC tells whether it is whole.
+          final start = text.lastIndexOf('NFUSB1 ');
+          if (start > 0) text = text.substring(start);
           if (text.startsWith('NFUSB1 ')) {
             final hex = text.substring(7);
             if (hex.length.isEven && RegExp(r'^[0-9a-fA-F]+$').hasMatch(hex)) {

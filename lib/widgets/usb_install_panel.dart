@@ -77,7 +77,7 @@ class _UsbInstallPanelState extends State<UsbInstallPanel> {
   BoardFirmware get _firmware => BoardFirmware.of(_kind)!;
 
   List<String> get _problems =>
-      _files.isEmpty ? [] : _firmware.problems(_files.map((f) => f.name));
+      _files.isEmpty ? [] : _firmware.fileProblems({for (final f in _files) f.name: f.bytes});
 
   void _setStatus(String status, {bool failed = false, double? progress}) {
     if (!mounted) return;

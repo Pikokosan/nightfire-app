@@ -78,6 +78,15 @@ void main() {
     );
   });
 
+  test('the audio box firmware may be one file, if it is all of it', () {
+    final read = FirmwarePackage.read(
+      File('test/packages/firmware_2.nfw').readAsBytesSync(),
+    );
+    final audio = read.boards[BoardKind.audioBox]!;
+    expect(audio.version, '0.2.7');
+    expect(audio.files.keys, ['audio_main.mpy']);
+  });
+
   test('a package may hold only some boards, or ones not known here', () {
     final read = FirmwarePackage.read(
       package({
@@ -101,13 +110,19 @@ void main() {
     refused(zip({'July.nfs': [1]}), 'not a firmware package');
     refused(package({'field': ('1', field)}, kind: 'x'), 'not a firmware');
     refused(package({}), 'not a firmware package');
-    refused(package({'field': ('1', field)}, format: 2), 'newer version');
+    refused(package({'field': ('1', field)}, format: 3), 'newer version');
     refused(
       package({'field': ('1', {'audio_main.mpy': [1]})}),
       'Missing field_main.mpy',
     );
     refused(
       package({'audio': ('1', {'audio_main.mpy': [1]})}),
+      'audio_main.mpy is not complete',
+    );
+    refused(
+      package({
+        'audio': ('1', {'audio_main.mpy': [1], 'mesh.mpy': [1]}),
+      }),
       'Missing player_link.mpy',
     );
     refused(

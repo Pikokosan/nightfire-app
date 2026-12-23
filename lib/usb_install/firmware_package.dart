@@ -59,7 +59,8 @@ class FirmwarePackage {
       final json = jsonDecode(utf8.decode(list)) as Map<String, dynamic>;
       if (json['nightfire'] != 'firmware') throw _other;
       format = json['format'] as int;
-      if (format != 1) {
+      // 2: the audio box's firmware is one file.
+      if (format != 1 && format != 2) {
         throw const FormatException(
           'This firmware package needs a newer version of the app.',
         );
@@ -103,7 +104,7 @@ class FirmwarePackage {
               'The radio firmware is not ${board.version}',
           ]
         : [
-            ...BoardFirmware.of(kind)!.problems(files.keys),
+            ...BoardFirmware.of(kind)!.fileProblems(files),
             // Every board has its own, so one from a package is wrong for it.
             if (files.keys.any(
               (file) => moduleName(file) == BoardFirmware.of(kind)!.configModule,

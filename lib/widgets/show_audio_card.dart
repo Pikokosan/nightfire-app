@@ -256,7 +256,10 @@ class _ShowAudioCardState extends State<ShowAudioCard> {
                   check.blocked ?? '',
                   style: const TextStyle(color: Colors.amber),
                 ),
-              if (!playing && failure != null) Text(failure, style: warning),
+              if (!playing && failure != null)
+                Text(failure, style: warning)
+              else if (master?.soundCheckProblem case final problem?)
+                Text(problem, style: warning),
               for (final text in check.unreachable) Text(text, style: warning),
               if (session?.isDemo == true)
                 const Text(

@@ -15,6 +15,12 @@ class FakeRadio implements RadioTransport {
   bool wrongSequenceFirst = false;
   bool closed = false;
 
+  /// Pings that get no answer.
+  int deafPings = 0;
+
+  /// Sent just before the first reply, as by an earlier connection.
+  String? scrap;
+
   @override
   Stream<Uint8List> get incoming => controller.stream;
   @override
@@ -32,6 +38,11 @@ class FakeRadio implements RadioTransport {
     final request = decoder.add(bytes).single;
     commands.add(request.command);
     if (holdReplies) return;
+    if (request.command == 1 && deafPings-- > 0) return;
+    if (scrap != null) {
+      controller.add(Uint8List.fromList(scrap!.codeUnits));
+      scrap = null;
+    }
     var payload = <int>[];
     if (request.command == 3) payload = [0x52, 0x84, 0, 1, 0, 0, 4, 0xd2, 0];
     if (request.command == 0x15) {
@@ -76,6 +87,36 @@ void main() {
       session.dispose();
     },
   );
+
+  test('A scrap from an earlier connection does not spoil the first reply', () async {
+    // Seen on a tablet when the app was replaced while connected.
+    for (final scrap in ['NFU', 'NFUSB1 aa5504']) {
+      final radio = FakeRadio()..scrap = scrap;
+      final session = RadioSession(radio);
+      await session.connect('test');
+      expect(session.ready, isTrue, reason: scrap);
+      expect(radio.commands, [1, 3, 0x15]); // At the first try.
+      session.dispose();
+    }
+  });
+
+  testWidgets('A radio that misses the first pings still connects', (
+    tester,
+  ) async {
+    for (final (deaf, connects) in [(2, true), (3, false)]) {
+      final radio = FakeRadio()..deafPings = deaf;
+      final session = RadioSession(radio);
+      unawaited(session.connect('test'));
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pump();
+      expect(session.ready, connects);
+      expect(session.busy, isFalse);
+      expect(radio.commands.where((c) => c == 1), hasLength(3));
+      if (!connects) expect(session.status, contains('did not reply'));
+      await session.disconnect();
+      session.dispose();
+    }
+  });
 
   test('Write failure closes the connection without a ready state', () async {
     final radio = FakeRadio()..failWrite = true;

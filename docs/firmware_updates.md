@@ -5,7 +5,7 @@ app, on Android or Windows.
 
 - **Radio:** updated through its own USB connection.
 - **Field modules:** updated over the air (OTA), through the radio.
-- **Audio box:** updated with a USB cable.
+- **Audio box:** updated over the air too, once the app is version 0.7.0 or later.
 
 ## Before you start
 
@@ -14,7 +14,7 @@ app, on Android or Windows.
   refuses to update while it has a module armed or a show running.
 - Charge the module batteries, and the tablet: the radio uses its USB port. Keep modules
   close to the radio.
-- Install the newest controller app first. **Open package** needs version 0.6.0 or later.
+- Install the newest controller app first. The newest packages need version 0.7.0 or later.
 
 ## 1. Get the firmware file
 
@@ -58,16 +58,27 @@ again.
 
 A restarted module has lost any script it held, so upload the show again.
 
-## 5. Update the audio box (USB)
+## 5. Update the audio box (OTA)
+
+1. Stop the music. The box refuses an update while it plays.
+2. Under **Audio box**, press **Update audio box**. Press **Discover modules** first if
+   it isn't listed.
+3. Keep the app in front and leave the box on until it says **Updated** or
+   **Installed**.
+
+The box checks the whole file before replacing its old firmware, and its settings are
+kept. **Cancel** or a lost signal during the transfer leaves the old firmware in place.
+The audio player inside the box (ESP32) is separate and can't be updated from the app.
+
+### With a USB cable instead
+
+For packages older than audio box 0.2.7, or a box that no longer answers:
 
 1. Unplug the radio and plug the audio box into the same device with a USB **data**
    cable.
 2. Under **USB install**, press **Scan USB**, then **Read board**. The package's audio
    box files are filled in.
 3. Press **Install over USB**, wait for **Installed**, then plug the radio back in.
-
-The box's settings are kept. The audio player inside the box (ESP32) is separate and
-can't be updated from the app.
 
 ## If a module doesn't come back
 

@@ -201,9 +201,10 @@ Step-by-step update instructions: [`docs/firmware_updates.md`](docs/firmware_upd
 A `.nfw` file holds the firmware for the radio, the field modules and the audio box, so
 only one file has to be on the device. In **Firmware > Open package** the app shows the
 version for each board next to what is installed, fills in the radio, field module and
-USB install parts of the page, and ticks the field modules that run another version.
+audio box parts of the page, and ticks the field modules that run another version.
 Nothing is installed until you press the install or update button for that part. The
-audio box is installed over USB.
+audio box is updated over the radio from firmware 0.2.7 on, where its firmware is one
+file; older packages hold it as several files, which only **USB install** can write.
 
 The app refuses a package that is damaged, lacks a file a board needs, or holds a file
 for the wrong board. Board settings are never in it. Single files can still be chosen.
@@ -223,8 +224,8 @@ If an update over the radio fails and leaves a field module or audio box
 unable to answer, plug the board into the tablet or PC with a USB data cable
 and use **Firmware > USB install**: Scan USB, Read board, choose the same
 files as for the radio update (the field module needs `field_main.mpy`; the
-audio box needs `audio_main`, `player_link`, `nfcp`, `module_ota`,
-`nrf_module_common`, `mesh` and `module_link` as `.mpy`), then Install over
+audio box needs `audio_main.mpy`, and before 0.2.7 also `player_link`, `nfcp`,
+`module_ota`, `nrf_module_common`, `mesh` and `module_link`), then Install over
 USB. It talks to the board's MicroPython raw REPL, which is part of the
 MicroPython image, so it works even when the Nightfire files are broken. Each
 file is written as `.tmp`, checked on the board (size and Adler-32), and only

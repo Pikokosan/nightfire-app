@@ -10,6 +10,7 @@ import '../log/script_tally.dart';
 import '../log/show_log.dart';
 import '../protocol/interface_status.dart';
 import '../transport/radio_transport.dart';
+import '../usb_install/board_firmware.dart' show isWholeAudioFirmware;
 import 'field_module.dart';
 import 'system_arm_status.dart';
 import '../protocol/master_codec.dart';
@@ -932,7 +933,8 @@ class RadioSession extends ChangeNotifier {
       );
       await transport.connect(id);
       if (epoch != _epoch) return;
-      await _request(1);
+      await _firstReply(epoch);
+      if (epoch != _epoch) return;
       values = bridgeInfo((await _request(3)).payload);
       values = {...values, ...bridgeStats((await _request(0x15)).payload)};
       if (epoch != _epoch) return;
@@ -966,6 +968,23 @@ class RadioSession extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+    }
+  }
+
+  static const connectAttempts = 3;
+  static const connectReplyTimeout = Duration(seconds: 2);
+
+  /// Pings the radio. What was left on the line by an earlier connection can
+  /// spoil the first ping or its reply, so it is tried again.
+  Future<void> _firstReply(int epoch) async {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await _request(1, const [], connectReplyTimeout);
+        return;
+      } on TimeoutException {
+        if (epoch != _epoch || attempt >= connectAttempts) rethrow;
+        debugPrint('No reply from the radio yet ($attempt)');
+      }
     }
   }
 
@@ -1049,6 +1068,8 @@ class RadioSession extends ChangeNotifier {
         busy ||
         !canQueryModules ||
         master.stopping ||
+        // Both run every second; the sound check would never get a turn.
+        master.soundCheck != null ||
         _discoverNonce != null ||
         // The operator is about to arm: keep the radio free for it.
         interfaceStatus?.switchPosition == 2) {

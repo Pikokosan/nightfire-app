@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nightfire_controller/controller/radio_session.dart';
 import 'package:nightfire_controller/protocol/bridge_codec.dart';
+import 'package:nightfire_controller/protocol/nfcp_codec.dart';
 
 import 'module_diagnostics_test.dart' show FieldRadio;
 
@@ -13,6 +14,9 @@ class HeartbeatRadio extends FieldRadio {
   int switchPosition = 1; // SAFE
   int faults = 0;
   int heartbeats = 0;
+
+  /// The state an audio box reports: 0 stopped, 1 playing.
+  int boxState = 0;
 
   @override
   Future<void> write(Uint8List bytes) async {
@@ -28,6 +32,26 @@ class HeartbeatRadio extends FieldRadio {
       // version, caps (switch + actuation-disabled), switch, leds, session,
       // faults, age, timeout, switch pin, led pin, pixels, rejected.
       payload = [1, 9, switchPosition, 0, 1, faults, 0, 0, 11, 184, 6, 255, 4, 0, 0];
+    }
+    if (request.command == 0x1a) {
+      final query = decodeNfcp(request.payload.sublist(6))!;
+      final uid = query.target!;
+      // Long enough that a sound check's timer ends up out of step with the
+      // heartbeat's, as over a real radio.
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      if (query.command case 0x79 || 0x7a || 0x7b) {
+        boxState = query.command == 0x7a ? 1 : 0;
+        reply(uid, 0x50, [query.command, 0]);
+      } else if (query.command == 0x7c) {
+        reply(uid, 0x7d, [0, 7, 0, 0, 0, 0, boxState, 255, 0, 0, 156, 64]);
+      } else {
+        await super.write(
+          usbLine(
+            BridgeFrame(request.sequence, 0x10, request.payload.sublist(6)),
+          ),
+        );
+      }
+      payload = [0];
     }
     if (payload == null) {
       // FieldRadio decodes the same (complete) line again.
@@ -120,6 +144,42 @@ void main() {
     }
     expect(module.replyFlash, greaterThan(flashes));
     expect(module.error, isNull);
+  });
+
+  // The box stopped at once and the app said "Playing" for 40 s: these checks,
+  // also started every second, kept the radio to themselves.
+  test('a sound check sees the box stop while checks are running', () async {
+    const box = 0x62a75130;
+    session.dispose();
+    radio = HeartbeatRadio()
+      ..moduleUids = [FieldRadio.uid, box]
+      ..boxUids.add(box);
+    session = RadioSession(
+      radio,
+      discoveryRounds: 1,
+      discoveryInterval: Duration.zero,
+      moduleTimeout: const Duration(milliseconds: 900),
+    );
+    session.master.audioSettle = Duration.zero;
+    await session.connect('field');
+    await session.discoverModules();
+    session.values['Firmware'] = 'usb-master-0.4.8';
+    radio.holdMeasurement = true; // Each check takes 0.9 s of every second.
+    while (!session.autoContinuityRunning) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(
+      await session.master.startSoundCheck(box, '007.wav'),
+      isTrue,
+      reason: session.master.status,
+    );
+    radio.boxState = 0;
+    await Future<void>.delayed(const Duration(milliseconds: 4500));
+    expect(session.master.soundCheck, isNull);
+    expect(session.master.soundCheckProblem, contains('stopped the music'));
+    expect(await session.master.startSoundCheck(box, '007.wav'), isTrue);
+    expect(session.master.soundCheckProblem, isNull);
+    await session.master.stopSoundCheck();
   });
 
   test('a manual check with no reply also turns it red', () async {

@@ -220,7 +220,20 @@ void main() {
       BoardFirmware.field.problems(['field_main.mpy', 'field_main.py']),
       ['Pick one of field_main.mpy and field_main.py'],
     );
-    expect(BoardFirmware.audioBox.problems(['audio_main.mpy']), hasLength(6));
+    const box = BoardFirmware.audioBox;
+    expect(box.problems(['audio_main.mpy']), isEmpty);
+    expect(box.problems(['audio_main.mpy', 'nfcp.mpy']), hasLength(5));
+    expect(
+      box.problems([
+        for (final m in [...box.modules, ...box.separate]) '$m.mpy',
+      ]),
+      isEmpty,
+    );
+    // One file replaces the separate ones from before.
+    expect(
+      box.filesToRemove(['audio_main.mpy']),
+      containsAll([for (final m in box.separate) '$m.mpy']),
+    );
   });
 
   test('keeps the config unless a new one is picked', () {
@@ -284,7 +297,10 @@ void main() {
   test('installs an audio box on a board with no Nightfire files', () async {
     final board = FakeBoard({'boot.py': utf8.encode('#\n')});
     final files = [
-      for (final (i, m) in BoardFirmware.audioBox.modules.indexed)
+      for (final (i, m) in [
+        ...BoardFirmware.audioBox.modules,
+        ...BoardFirmware.audioBox.separate,
+      ].indexed)
         (name: '$m.mpy', bytes: blob(700 + i, i)),
       (name: 'nrf_node_config.py', bytes: utf8.encode('GROUP = 7\n')),
     ];

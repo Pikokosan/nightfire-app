@@ -351,6 +351,9 @@ class MasterController {
 
   /// The track playing on its own, with no show following it.
   ({int uid, int track, String file})? soundCheck;
+
+  /// Why the last sound check ended before its track did.
+  String? soundCheckProblem;
   Timer? _soundTimer;
   int _soundMisses = 0;
 
@@ -1301,6 +1304,7 @@ class MasterController {
   Future<void> _prepareBox(int uid, String file, int epoch) async {
     final track = ShowAudio.trackOf(file);
     _endSoundCheck();
+    soundCheckProblem = null;
     readyTrack = null;
     final before = await _boxStatus(uid, epoch);
     if (before.state == ShowState.playing || before.state == ShowState.paused) {
@@ -1315,7 +1319,8 @@ class MasterController {
     } on ModuleRejection catch (error) {
       throw StateError(
         error.code == 3
-            ? '$file is not on the audio box, or it can\'t play it'
+            ? '$file is not on the audio box, or it can\'t be read. '
+                  'Check the box\'s SD card'
                   '${track > 999 ? '. Names that aren\'t 001.wav to 999.wav '
                             'need audio-player 0.3.0 or later' : ''}'
             : 'The audio box could not load $file '
@@ -1415,9 +1420,10 @@ class MasterController {
     ({int uid, int track, String file}) box,
     int epoch,
   ) async {
-    void over(String text) {
+    void over(String text, {bool problem = true}) {
       _endSoundCheck();
       status = text;
+      if (problem) soundCheckProblem = text;
     }
 
     try {
@@ -1435,7 +1441,7 @@ class MasterController {
       if (audio.trackId != box.track) {
         over('The audio box is playing another file');
       } else if (audio.state == ShowState.ended) {
-        over('Sound check finished');
+        over('Sound check finished', problem: false);
       } else if (audio.state == ShowState.stopped) {
         over('The audio box stopped the music. Check its player');
       }
@@ -2070,7 +2076,7 @@ class MasterController {
   }
 
   /// Sends [bytes] as [path] to each module, reboots it and confirms it comes
-  /// back as field firmware with its outputs disarmed. A failed module does
+  /// back as the firmware for its kind of board with its outputs disarmed. A failed module does
   /// not stop the others; cancelling or losing the radio does.
   Future<bool> updateModuleFirmware(
     List<int> uids,
@@ -2082,6 +2088,14 @@ class MasterController {
     if (uids.any((uid) => !takesFile(session.modules[uid], path))) {
       throw StateError('$path is not for every board selected');
     }
+    if (path.split('/').last.startsWith('audio_main.') &&
+        !isWholeAudioFirmware(bytes)) {
+      // Next to other versions of its separate files it may not start.
+      throw StateError(
+        'This audio box firmware comes in several files. Install it with USB '
+        'install, or use version 0.2.7 or later',
+      );
+    }
     otaBegin(uids.first, 0, path, bytes); // Validate the path up front.
     _cancelUpdate = false;
     firmwareResults.removeWhere((uid, _) => uids.contains(uid));
@@ -2092,6 +2106,8 @@ class MasterController {
         final module = session.modules[uid];
         final name = module == null
             ? '0x${uid.toRadixString(16)}'
+            : module.isAudioBox
+            ? 'audio box'
             : 'group ${module.group}';
         final before = module?.info['Firmware'];
         try {
@@ -2152,7 +2168,8 @@ class MasterController {
         }
       }
     }
-    if (info['App'] != 'field-module') {
+    final box = session.modules[uid]?.isAudioBox ?? false;
+    if (info['App'] != (box ? 'audio-box' : 'field-module')) {
       throw StateError('Restarted module reports "${info['App']}"');
     }
     final module = session.modules[uid];

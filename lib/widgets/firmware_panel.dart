@@ -40,7 +40,8 @@ String restorePickedName(String name) {
   return '${name.substring(0, dot)}.mpy';
 }
 
-/// Firmware updates for the USB radio bridge and the field modules.
+/// Firmware updates for the USB radio bridge, the field modules and the audio
+/// box.
 class FirmwarePanel extends StatefulWidget {
   const FirmwarePanel({
     super.key,
@@ -59,6 +60,9 @@ class FirmwarePanel extends StatefulWidget {
 class _FirmwarePanelState extends State<FirmwarePanel> {
   final _bridgeFiles = <String, List<int>>{};
   PickedFile? _moduleFile;
+
+  /// audio_main.mpy holding all of the box's firmware.
+  PickedFile? _audioFile;
   FirmwarePackage? _package;
   String _target = 'field_main.mpy';
   final _selected = <int>{};
@@ -108,6 +112,11 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
       final file = field?.files.entries.single;
       _moduleFile = file == null ? null : (name: file.key, bytes: file.value);
       _target = file?.key ?? 'field_main.mpy';
+      final audio = package.boards[BoardKind.audioBox]?.files.entries;
+      // Older packages have it as several files, which only USB can install.
+      _audioFile = audio?.length == 1
+          ? (name: audio!.single.key, bytes: audio.single.value)
+          : null;
       _selected.clear();
       if (field != null) _selected.addAll(_outdated(field.version));
     });
@@ -141,7 +150,15 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
             ? 'no modules to update'
             : '$outdated of $modules to update';
       default:
-        return 'install it with USB install below';
+        if (_audioFile == null) return 'install it with USB install below';
+        final boxes = session.audioBoxes;
+        final outdated = boxes.where((b) => b.info['Firmware'] != version);
+        return boxes.isEmpty
+            ? 'no audio box found yet'
+            : outdated.isEmpty
+            ? 'installed'
+            : 'the audio box has '
+                  '${outdated.first.info['Firmware'] ?? 'an unknown version'}';
     }
   }
 
@@ -174,10 +191,113 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
     if (FirmwarePackage.looksLike(files.single.bytes)) {
       return _usePackage(files.single.bytes);
     }
+    if (moduleName(files.single.name) == 'audio_main') {
+      throw const FormatException(
+        'This is audio box firmware. Choose it under Audio box.',
+      );
+    }
     setState(() {
       _moduleFile = files.single;
       _target = files.single.name;
     });
+  }
+
+  Future<void> _chooseAudioFile() async {
+    final files = await _pick();
+    if (files.isEmpty || !mounted) return;
+    final file = files.single;
+    if (FirmwarePackage.looksLike(file.bytes)) return _usePackage(file.bytes);
+    if (moduleName(file.name) != 'audio_main' ||
+        !isWholeAudioFirmware(file.bytes)) {
+      throw FormatException(
+        '${file.name} is not complete audio box firmware. Choose '
+        'audio_main.mpy version 0.2.7 or later, or a .nfw package.',
+      );
+    }
+    setState(() => _audioFile = file);
+  }
+
+  Widget _audioBoxCard(ThemeData theme, bool idle, Widget? progress) {
+    final session = widget.session;
+    final master = session.master;
+    final file = _audioFile;
+    final boxes = session.audioBoxes.toList();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Audio box', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: session.busy ? null : () => _run(_chooseAudioFile),
+                  icon: const Icon(Icons.folder_open),
+                  label: const Text('Choose audio box firmware'),
+                ),
+                if (file != null)
+                  Text('${file.name} (${_size(file.bytes.length)})'),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (boxes.isEmpty)
+              const Text('Discover modules in Modules to find the audio box.'),
+            for (final box in boxes) ...[
+              Text(
+                [
+                  box.id,
+                  'Firmware ${box.info['Firmware'] ?? 'unknown'}',
+                  ?master.firmwareResults[box.uid],
+                ].join(' • '),
+                style: TextStyle(
+                  color:
+                      master.firmwareResults[box.uid]?.startsWith('Failed') ==
+                          true
+                      ? Colors.red.shade300
+                      : null,
+                ),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: idle && file != null
+                    ? () => _run(() async {
+                        await master.updateModuleFirmware(
+                          [box.uid],
+                          file.name,
+                          file.bytes,
+                        );
+                      })
+                    : null,
+                icon: const Icon(Icons.system_update_alt),
+                label: const Text('Update audio box'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (progress != null) ...[
+              progress,
+              OutlinedButton.icon(
+                onPressed: master.cancelUpdate,
+                icon: const Icon(Icons.cancel),
+                label: const Text('Cancel'),
+              ),
+            ],
+            Text(
+              'Updated over the radio, and only while no music plays. The box '
+              'checks the whole file before replacing its firmware, then '
+              'restarts. Its settings are kept, and a cancelled or failed '
+              'transfer leaves the old firmware. The player inside the box '
+              '(ESP32) is separate and is not updated.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   // A dialog rather than an always-mounted TextField: this page stays built
@@ -226,7 +346,8 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
         !master.running &&
         !master.stepping;
     final updating = session.busy && master.updateProgress != null;
-    final modules = session.modules.values
+    final updatingBox = updating && master.status.contains('audio box');
+    final modules = session.fieldModules
         .where((module) => MasterController.takesFile(module, _target))
         .toList()
       ..sort((a, b) => a.group.compareTo(b.group));
@@ -409,7 +530,7 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
                 const SizedBox(height: 8),
                 if (modules.isEmpty)
                   Text(
-                    session.modules.isEmpty
+                    session.fieldModules.isEmpty
                         ? 'Discover modules in Modules to update them.'
                         : 'No board that uses $_target was found.',
                   )
@@ -448,9 +569,7 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
                                   : _selected.remove(module.uid);
                             }),
                       title: Text(
-                        module.isAudioBox
-                            ? 'Audio box • ${module.id}'
-                            : 'Group ${module.group} • ${module.id}',
+                        'Group ${module.group} • ${module.id}',
                       ),
                       subtitle: Text(
                         [
@@ -495,7 +614,7 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
                             : 'Update ${_selected.length} module(s)',
                       ),
                     ),
-                    if (updating)
+                    if (updating && !updatingBox)
                       OutlinedButton.icon(
                         onPressed: master.cancelUpdate,
                         icon: const Icon(Icons.cancel),
@@ -503,7 +622,9 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
                       ),
                   ],
                 ),
-                if (updating && !master.status.startsWith('Radio update'))
+                if (updating &&
+                    !updatingBox &&
+                    !master.status.startsWith('Radio update'))
                   progress(),
                 const SizedBox(height: 8),
                 Text(
@@ -517,6 +638,7 @@ class _FirmwarePanelState extends State<FirmwarePanel> {
             ),
           ),
         ),
+        _audioBoxCard(theme, idle, updatingBox ? progress() : null),
         UsbInstallPanel(session: session, pick: _pick, package: _package),
       ],
     );

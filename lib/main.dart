@@ -896,7 +896,7 @@ class _RadioPageState extends State<RadioPage> with WidgetsBindingObserver {
                       style: Theme.of(context).textTheme.headlineLarge,
                     ),
                     const SizedBox(height: 8),
-                    const Text('Update the radio bridge and field modules'),
+                    const Text('Update the radio, field modules and audio box'),
                     const SizedBox(height: 16),
                     if (demo != null)
                       const Text(
