@@ -1,7 +1,7 @@
 name: nightfire_controller
 description: Cross-platform Nightfire controller and radio diagnostics.
 publish_to: none
-version: 0.5.0+5
+version: 0.6.0+6
 environment:
   sdk: ^3.13.7
 dependencies:

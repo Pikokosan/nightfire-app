@@ -196,6 +196,8 @@ for an optimised build).
 
 ### Firmware packages
 
+Step-by-step update instructions: [`docs/firmware_updates.md`](docs/firmware_updates.md).
+
 A `.nfw` file holds the firmware for the radio, the field modules and the audio box, so
 only one file has to be on the device. In **Firmware > Open package** the app shows the
 version for each board next to what is installed, fills in the radio, field module and
